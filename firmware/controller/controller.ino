@@ -1,7 +1,19 @@
 /*
- * Fanoos ESP32 controller firmware.
+ * Fanoos ESP32 controller firmware — generic build.
  *
- * One board plays two roles over a single MQTT connection:
+ * There is ONE firmware for every controller board. No device identity is
+ * hardcoded: at boot the board loads its configuration (environment ID,
+ * controller GUID, light circuits, GPIO pins) from NVS. If nothing is
+ * stored yet it enters CLAIM MODE: it prints its own MAC on the serial
+ * monitor and polls the backend's device-config API until the installer
+ * registers that MAC on a controller device in the Fanoos UI. The fetched
+ * config is saved and the board reboots into normal operation.
+ *
+ * Register the MAC shown on serial in the environment editor (controller
+ * details → chip id). See docs/plans/config-driven-firmware.md.
+ *
+ * After configuration, one board plays two roles over a single MQTT
+ * connection:
  *   - the controller itself (reports momentary button "press" events)
  *   - every light circuit wired to it (drives its light, accepts cmd, reports state)
  *
@@ -10,11 +22,20 @@
  *   cmd:    home/{env}/device/{guid}/cmd
  * Last Will on the controller's state topic reports the whole board offline.
  *
- * Library: PubSubClient by Nick O'Leary (Arduino Library Manager).
+ * Local control (physical buttons, relay outputs) keeps working when the
+ * network is down — manual operation always has priority, and the cached
+ * NVS config means the board keeps running offline.
+ *
+ * Libraries (Arduino Library Manager):
+ *   - PubSubClient by Nick O'Leary
+ *   - ArduinoJson by Benoit Blanchon (7.x)
  */
 
 #include <WiFi.h>
 #include <PubSubClient.h>
+#include <HTTPClient.h>
+#include <Preferences.h>
+#include <ArduinoJson.h>
 #include <time.h>
 
 // ============================================================================
@@ -28,60 +49,58 @@ static const char* WIFI_PASSWORD = "amir1843";
 // LAN IP (not "localhost" — that's the ESP32 itself).
 static const char* MQTT_BROKER_HOST = "192.168.43.173";
 static const uint16_t MQTT_BROKER_PORT = 1883;
+
+// Address of the Fanoos backend serving GET /api/device/config
+// (the same host:port you open the web UI on).
+static const char* BACKEND_URL = "http://192.168.43.173:3000";
 // ============================================================================
 
+// Max circuits must match the backend pin plan (deviceconfig.MaxCircuits).
+static const uint8_t MAX_CIRCUITS = 8;
+static const uint32_t CFG_VERSION = 1;
+
 // ---------------------------------------------------------------------------
-//  Hardcoded device identity (looked up from the database once, baked in).
-//  env=4  controller=e1095eea-0c1f-4b4f-8ed5-82b9cd464764  ("کنترلر 1")
-//  light =2728e8e8-9ab4-4bcc-9480-8b273b87e613            ("چراغ 1")
-//
-//  "چراغ 1" is mapped to the ESP32's built-in LED, so the board can be turned
-//  on/off from the server with no external hardware wired up.
+//  Runtime configuration (filled from NVS / the device-config API)
 // ---------------------------------------------------------------------------
-static const char* ENVIRONMENT_ID   = "4";
-static const char* CONTROLLER_GUID  = "e1095eea-0c1f-4b4f-8ed5-82b9cd464764";
+struct Circuit {
+  String guid;
+  String name;
+  uint8_t lightPin;     // output that drives the light
+  bool    activeHigh;   // true: HIGH = on (LED); false: LOW = on (relay)
+  uint8_t buttonPin;    // local toggle button (INPUT_PULLUP)
+  bool    on;
+  bool    lastPublishedOn;
+};
+
+static Circuit CIRCUITS[MAX_CIRCUITS];
+static uint8_t CIRCUIT_COUNT = 0;
+
+static String ENVIRONMENT_ID;
+static String CONTROLLER_GUID;
+static uint8_t CONTROLLER_BUTTON_PIN = 4;
 
 // On most ESP32 dev boards the built-in LED is on GPIO 2 and is active-HIGH.
-// (Hardcoded because not every ESP32 board variant defines LED_BUILTIN.)
+// It is also circuit 1's default output once configured; in claim mode it
+// blinks to show the board is waiting for registration.
 static const uint8_t BUILTIN_LED_PIN = 2;
 
-struct Circuit {
-  const char* guid;
-  const char* name;
-  uint8_t     lightPin;     // output that drives the light
-  bool        activeHigh;   // true: HIGH = on (LED); false: LOW = on (relay)
-  uint8_t     buttonPin;    // optional local toggle button (INPUT_PULLUP)
-  bool        on;
-  bool        lastButtonState;
-  bool        lastPublishedOn;
-};
-
-// To add another light later, copy this block and assign free GPIOs.
-// Use activeHigh=true for LEDs, activeHigh=false for active-LOW relay modules.
-static Circuit CIRCUITS[] = {
-  {
-    "2728e8e8-9ab4-4bcc-9480-8b273b87e613",
-    "چراغ 1",
-    BUILTIN_LED_PIN,   // built-in LED output (GPIO 2)
-    true,              // built-in LED is active-HIGH
-    5,                 // optional toggle button in (leave unwired if unused)
-    false, false, false,
-  },
-};
-static const uint8_t CIRCUIT_COUNT = sizeof(CIRCUITS) / sizeof(CIRCUITS[0]);
-
-// Controller's own momentary button.
-static const uint8_t CONTROLLER_BUTTON_PIN = 4;
-
 static const char* WIFI_HOSTNAME = "fanoos-controller";
-static const char* MQTT_CLIENT_ID = "esp32-e1095eea";
 
-static const uint32_t DEBOUNCE_MS        = 50;
+static const uint32_t DEBOUNCE_MS         = 50;
 static const uint32_t CONTROLLER_PULSE_MS = 150;   // matches cmd/simulator
-static const uint32_t MQTT_RECONNECT_MS  = 2000;
+static const uint32_t MQTT_RECONNECT_MS   = 2000;
+static const uint32_t CLAIM_POLL_MS       = 10000; // config poll while claiming
 
-static WiFiClient    net;
-static PubSubClient  mqtt(net);
+// ---------------------------------------------------------------------------
+//  NVS-backed config storage
+// ---------------------------------------------------------------------------
+static Preferences prefs;
+static const char* CFG_NS  = "fanoos";
+static const char* CFG_KEY = "cfg";
+static const char* CFG_VER_KEY = "cfgv";
+
+static WiFiClient   net;
+static PubSubClient mqtt(net);
 
 // Cached time so NTP failure doesn't break reporting.
 static uint32_t nowUnix() {
@@ -99,12 +118,95 @@ static uint32_t tsNow() {
 }
 
 // ---------------------------------------------------------------------------
-//  JSON payloads are tiny; snprintf keeps the firmware dependency-free.
+//  Config parsing: one JSON document from the backend fills the globals.
+//  Shape (deviceconfig.ControllerConfigDTO):
+//    {"environmentId":4,"controllerGuid":"...","controllerButtonPin":4,
+//     "circuits":[{"guid":"...","name":"...","outputPin":2,
+//                  "buttonPin":5,"activeHigh":true}, ...]}
+// ---------------------------------------------------------------------------
+static bool parseConfig(const String& body) {
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(doc, body);
+  if (err) {
+    Serial.printf("[cfg] JSON parse failed: %s\n", err.c_str());
+    return false;
+  }
+
+  long envId      = doc["environmentId"] | 0L;
+  String ctrlGuid = doc["controllerGuid"] | String("");
+  uint8_t btnPin  = doc["controllerButtonPin"] | (uint8_t)CONTROLLER_BUTTON_PIN;
+
+  if (envId <= 0 || ctrlGuid.length() != 36) {
+    Serial.println("[cfg] config rejected: bad environmentId or controllerGuid");
+    return false;
+  }
+
+  JsonArray arr = doc["circuits"].as<JsonArray>();
+  if (arr.isNull()) {
+    Serial.println("[cfg] config rejected: missing circuits array");
+    return false;
+  }
+  if (arr.size() > MAX_CIRCUITS) {
+    Serial.printf("[cfg] config rejected: %u circuits > max %u\n",
+                  (unsigned)arr.size(), (unsigned)MAX_CIRCUITS);
+    return false;
+  }
+
+  uint8_t i = 0;
+  for (JsonObject c : arr) {
+    String guid = c["guid"] | String("");
+    if (guid.length() != 36) {
+      Serial.printf("[cfg] config rejected: circuit %u has bad guid\n", (unsigned)i);
+      return false;
+    }
+    CIRCUITS[i].guid       = guid;
+    CIRCUITS[i].name       = c["name"] | String("");
+    CIRCUITS[i].lightPin   = c["outputPin"] | (uint8_t)255;
+    CIRCUITS[i].buttonPin  = c["buttonPin"] | (uint8_t)255;
+    CIRCUITS[i].activeHigh = c["activeHigh"] | false;
+    CIRCUITS[i].on         = false;
+    CIRCUITS[i].lastPublishedOn = false;
+    if (CIRCUITS[i].lightPin > 39 || CIRCUITS[i].buttonPin > 39) {
+      Serial.printf("[cfg] config rejected: circuit %u has invalid pin\n", (unsigned)i);
+      return false;
+    }
+    i++;
+  }
+
+  ENVIRONMENT_ID  = String(envId);
+  CONTROLLER_GUID = ctrlGuid;
+  CONTROLLER_BUTTON_PIN = btnPin;
+  CIRCUIT_COUNT   = i;
+  return true;
+}
+
+static bool loadStoredConfig() {
+  prefs.begin(CFG_NS, true);
+  String ver = prefs.getString(CFG_VER_KEY, "");
+  String cfg = prefs.getString(CFG_KEY, "");
+  prefs.end();
+
+  if (ver != String(CFG_VERSION) || cfg.isEmpty()) {
+    return false;
+  }
+  if (!parseConfig(cfg)) {
+    Serial.println("[cfg] stored config is corrupt — clearing it");
+    prefs.begin(CFG_NS, false);
+    prefs.clear();
+    prefs.end();
+    return false;
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+//  MQTT payloads are tiny; snprintf keeps the runtime dependency-light.
 // ---------------------------------------------------------------------------
 static void sendControllerState(bool pressed) {
-  char topic[80];
+  char topic[96];
   char payload[160];
-  snprintf(topic, sizeof(topic), "home/%s/device/%s/state", ENVIRONMENT_ID, CONTROLLER_GUID);
+  snprintf(topic, sizeof(topic), "home/%s/device/%s/state",
+           ENVIRONMENT_ID.c_str(), CONTROLLER_GUID.c_str());
   snprintf(payload, sizeof(payload),
            "{\"type\":\"controller\",\"pressed\":%s,\"online\":true,\"ts\":%lu}",
            pressed ? "true" : "false",
@@ -113,9 +215,10 @@ static void sendControllerState(bool pressed) {
 }
 
 static void sendCircuitState(Circuit& c) {
-  char topic[80];
+  char topic[96];
   char payload[160];
-  snprintf(topic, sizeof(topic), "home/%s/device/%s/state", ENVIRONMENT_ID, c.guid);
+  snprintf(topic, sizeof(topic), "home/%s/device/%s/state",
+           ENVIRONMENT_ID.c_str(), c.guid.c_str());
   snprintf(payload, sizeof(payload),
            "{\"type\":\"light\",\"on\":%s,\"online\":true,\"ts\":%lu}",
            c.on ? "true" : "false",
@@ -138,9 +241,9 @@ static void onMqttMessage(char* topic, byte* payload, unsigned int len) {
   for (uint8_t i = 0; i < CIRCUIT_COUNT; i++) {
     Circuit& c = CIRCUITS[i];
 
-    char cmdTopic[80];
+    char cmdTopic[96];
     snprintf(cmdTopic, sizeof(cmdTopic),
-             "home/%s/device/%s/cmd", ENVIRONMENT_ID, c.guid);
+             "home/%s/device/%s/cmd", ENVIRONMENT_ID.c_str(), c.guid.c_str());
     if (strcmp(topic, cmdTopic) != 0) continue;
 
     // Body looks like:  {"on":true}   or   {"on":false}
@@ -160,7 +263,7 @@ static void onMqttMessage(char* topic, byte* payload, unsigned int len) {
     bool target = (*p == 't');   // "true"
     c.on = target;
     applyLight(c);
-    Serial.printf("[cmd] %s -> on=%s\n", c.name, c.on ? "true" : "false");
+    Serial.printf("[cmd] %s -> on=%s\n", c.name.c_str(), c.on ? "true" : "false");
     sendCircuitState(c);
     return;
   }
@@ -169,9 +272,9 @@ static void onMqttMessage(char* topic, byte* payload, unsigned int len) {
 static void subscribeCircuits() {
   for (uint8_t i = 0; i < CIRCUIT_COUNT; i++) {
     Circuit& c = CIRCUITS[i];
-    char cmdTopic[80];
+    char cmdTopic[96];
     snprintf(cmdTopic, sizeof(cmdTopic),
-             "home/%s/device/%s/cmd", ENVIRONMENT_ID, c.guid);
+             "home/%s/device/%s/cmd", ENVIRONMENT_ID.c_str(), c.guid.c_str());
     mqtt.subscribe(cmdTopic);
   }
 }
@@ -184,16 +287,20 @@ static void announceAllOnline() {
 }
 
 static bool connectMqtt() {
-  char willTopic[80];
+  // Unique client id from the controller GUID's first token
+  // ("esp32-e1095eea" for "e1095eea-0c1f-...").
+  String clientId = String("esp32-") + CONTROLLER_GUID.substring(0, CONTROLLER_GUID.indexOf('-'));
+
+  char willTopic[96];
   char willPayload[64];
   snprintf(willTopic, sizeof(willTopic),
-           "home/%s/device/%s/state", ENVIRONMENT_ID, CONTROLLER_GUID);
+           "home/%s/device/%s/state", ENVIRONMENT_ID.c_str(), CONTROLLER_GUID.c_str());
   snprintf(willPayload, sizeof(willPayload),
            "{\"online\":false,\"ts\":%lu}", (unsigned long)tsNow());
 
   Serial.printf("[mqtt] connecting to %s:%u as %s ...\n",
-                MQTT_BROKER_HOST, MQTT_BROKER_PORT, MQTT_CLIENT_ID);
-  bool ok = mqtt.connect(MQTT_CLIENT_ID,
+                MQTT_BROKER_HOST, MQTT_BROKER_PORT, clientId.c_str());
+  bool ok = mqtt.connect(clientId.c_str(),
                          nullptr, nullptr,       // no user/pass (broker allows anonymous)
                          willTopic, 1, true, willPayload);
   if (ok) {
@@ -217,7 +324,6 @@ static bool edgeLow(bool& last, bool reading) {
 static bool controllerBtnLast = true;       // pull-up: idle = HIGH
 static bool controllerPulsing = false;
 static uint32_t controllerPulseStart = 0;
-static bool controllerPublishedTrue = false;
 
 static void readControllerButton() {
   bool reading = digitalRead(CONTROLLER_BUTTON_PIN) == LOW;
@@ -225,7 +331,6 @@ static void readControllerButton() {
   if (!fell) return;
 
   sendControllerState(true);
-  controllerPublishedTrue = true;
   controllerPulsing = true;
   controllerPulseStart = millis();
 }
@@ -235,7 +340,6 @@ static void tickControllerPulse() {
   if (millis() - controllerPulseStart < CONTROLLER_PULSE_MS) return;
   sendControllerState(false);
   controllerPulsing = false;
-  controllerPublishedTrue = false;
 }
 
 // Light toggle button = push-on / push-off: edge toggles the light.
@@ -243,7 +347,7 @@ struct ButtonDebounce {
   bool last;
   uint32_t lastChange;
 };
-static ButtonDebounce circuitBtn[sizeof(CIRCUITS) / sizeof(CIRCUITS[0])] = {};
+static ButtonDebounce circuitBtn[MAX_CIRCUITS] = {};
 
 static void readCircuitButtons() {
   uint32_t now = millis();
@@ -284,14 +388,120 @@ static void connectWifi() {
 }
 
 // ---------------------------------------------------------------------------
+//  Claim mode: no stored config. Blink the built-in LED and poll the
+//  backend's device-config API every CLAIM_POLL_MS until this board's MAC
+//  is registered on a controller device; then store the config and reboot.
+// ---------------------------------------------------------------------------
+static bool fetchConfigHttp(const String& mac, String& bodyOut) {
+  HTTPClient http;
+  String url = String(BACKEND_URL) + "/api/device/config?chip=" + mac;
+  if (!http.begin(url)) {
+    Serial.println("[claim] http.begin failed (check BACKEND_URL)");
+    return false;
+  }
+  http.setConnectTimeout(3000);
+  int code = http.GET();
+  if (code == 200) {
+    bodyOut = http.getString();
+  } else if (code == 404) {
+    Serial.println("[claim] not registered yet — waiting (404)");
+  } else {
+    Serial.printf("[claim] config fetch failed, HTTP %d\n", code);
+  }
+  http.end();
+  return code == 200;
+}
+
+static void claimMode() {
+  String mac = WiFi.macAddress();
+  Serial.println("====================================================");
+  Serial.println("[claim] no config stored — CLAIM MODE");
+  Serial.printf("[claim] register this MAC on a controller device in the Fanoos UI:\n");
+  Serial.printf("[claim]   chip id: %s\n", mac.c_str());
+  Serial.printf("[claim] polling %s/api/device/config every %lu s\n",
+                BACKEND_URL, (unsigned long)(CLAIM_POLL_MS / 1000));
+  Serial.println("====================================================");
+
+  uint32_t lastPoll = 0;
+  uint32_t lastBlink = 0;
+  bool ledOn = false;
+
+  for (;;) {
+    connectWifi();
+
+    uint32_t now = millis();
+    // Slow blink = unconfigured board.
+    if (now - lastBlink >= 500) {
+      lastBlink = now;
+      ledOn = !ledOn;
+      pinMode(BUILTIN_LED_PIN, OUTPUT);
+      digitalWrite(BUILTIN_LED_PIN, ledOn ? HIGH : LOW);
+    }
+
+    if (WiFi.status() == WL_CONNECTED && now - lastPoll >= CLAIM_POLL_MS) {
+      lastPoll = now;
+      String body;
+      if (fetchConfigHttp(mac, body)) {
+        if (parseConfig(body)) {
+          prefs.begin(CFG_NS, false);
+          prefs.putString(CFG_VER_KEY, String(CFG_VERSION));
+          prefs.putString(CFG_KEY, body);
+          prefs.end();
+          Serial.println("[claim] config saved — rebooting");
+          delay(200);
+          ESP.restart();
+        }
+        // parseConfig already logged why it rejected the body.
+      }
+    }
+
+    delay(20);
+  }
+}
+
+// ---------------------------------------------------------------------------
+//  Factory reset: hold the controller button while powering the board for
+//  ~5 s to wipe the stored config and re-enter claim mode. A normal boot
+//  (button released) skips the wait entirely.
+// ---------------------------------------------------------------------------
+static void checkFactoryReset() {
+  pinMode(CONTROLLER_BUTTON_PIN, INPUT_PULLUP);
+  if (digitalRead(CONTROLLER_BUTTON_PIN) != LOW) return;
+
+  Serial.println("[reset] controller button held — waiting to confirm factory reset");
+  uint32_t start = millis();
+  while (digitalRead(CONTROLLER_BUTTON_PIN) == LOW) {
+    if (millis() - start >= 5000) {
+      prefs.begin(CFG_NS, false);
+      prefs.clear();
+      prefs.end();
+      Serial.println("[reset] stored config wiped — board will re-claim");
+      return;
+    }
+    delay(10);
+  }
+  Serial.println("[reset] released early — keeping stored config");
+}
+
+// ---------------------------------------------------------------------------
 //  Arduino entry points
 // ---------------------------------------------------------------------------
 void setup() {
   Serial.begin(115200);
   delay(100);
-  Serial.println("\n[boot] fanoos controller starting");
+  Serial.println("\n[boot] fanoos controller starting (generic firmware)");
+
+  checkFactoryReset();
+
+  WiFi.mode(WIFI_STA);
+  Serial.printf("[boot] this board's MAC (chip id): %s\n", WiFi.macAddress().c_str());
+
+  if (!loadStoredConfig()) {
+    claimMode();   // never returns; restarts the board once configured
+  }
+
   Serial.printf("[boot] env=%s controller=%s circuits=%u\n",
-                ENVIRONMENT_ID, CONTROLLER_GUID, CIRCUIT_COUNT);
+                ENVIRONMENT_ID.c_str(), CONTROLLER_GUID.c_str(), (unsigned)CIRCUIT_COUNT);
 
   pinMode(CONTROLLER_BUTTON_PIN, INPUT_PULLUP);
   for (uint8_t i = 0; i < CIRCUIT_COUNT; i++) {
@@ -306,7 +516,6 @@ void setup() {
   // NTP, soft: doesn't block if broker has no internet.
   configTime(0, 0, "pool.ntp.org");
 
-  WiFi.mode(WIFI_STA);
   connectWifi();
 
   mqtt.setServer(MQTT_BROKER_HOST, MQTT_BROKER_PORT);

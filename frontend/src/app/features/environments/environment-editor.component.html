@@ -137,23 +137,51 @@
         </div>
 
         <div class="form-field">
-          <label>سورس کد</label>
-          <button
-            type="button"
-            class="btn btn-outline"
-            [disabled]="firmwareLoading()"
-            (click)="loadFirmware()"
-          >
-            @if (firmwareLoading()) {
-              <span class="spinner spinner-dark"></span>
-            } @else {
-              <app-icon name="code" [size]="16" />
-            }
-            دریافت سورس کد
-          </button>
+          <label>شناسه برد (MAC)</label>
+          <input
+            class="control"
+            dir="ltr"
+            [value]="device.chipId ?? ''"
+            (blur)="saveChipId($any($event.target).value)"
+            placeholder="AA:BB:CC:DD:EE:FF"
+          />
           <p class="text-secondary firmware-hint">
-            کد آردوینو و راهنمای سیم‌کشی این کنترلر بر اساس چراغ‌های متصل به آن تولید می‌شود.
+            MAC برد را از سریال مانیتور (حالت claim) بردارید و اینجا ثبت کنید؛ برد در بوت بعدی تنظیماتش را دریافت می‌کند.
           </p>
+        </div>
+
+        <div class="form-field">
+          <label>سیم‌کشی</label>
+          @if (wiringLoading()) {
+            <div class="text-secondary light-status-row">
+              <span class="spinner spinner-dark"></span>
+              در حال دریافت نقشه سیم‌کشی…
+            </div>
+          } @else if (wiring(); as wiring) {
+            <table class="wiring-table">
+              <thead>
+                <tr>
+                  <th>مدار</th>
+                  <th>خروجی</th>
+                  <th>دکمه</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (c of wiring.circuits; track c.guid) {
+                  <tr>
+                    <td>{{ c.index }}. {{ c.name }}</td>
+                    <td dir="ltr">GPIO {{ c.outputPin }}</td>
+                    <td dir="ltr">GPIO {{ c.buttonPin }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+            <p class="text-secondary firmware-hint" dir="ltr">
+              Controller button: GPIO {{ wiring.controllerButtonPin }}
+            </p>
+          } @else {
+            <p class="text-secondary">مداری به این کنترلر متصل نیست.</p>
+          }
         </div>
       }
 
@@ -182,54 +210,3 @@
     }
   </aside>
 </div>
-
-@if (firmware(); as fw) {
-  <div class="fw-overlay" (click)="closeFirmware()">
-    <div class="fw-dialog card" role="dialog" aria-modal="true" (click)="$event.stopPropagation()">
-      <div class="fw-header">
-        <h3 class="fw-title">
-          <app-icon name="code" [size]="16" />
-          سورس کد کنترلر
-        </h3>
-        <button type="button" class="btn btn-ghost icon-btn" (click)="closeFirmware()" title="بستن">
-          <app-icon name="close" [size]="16" />
-        </button>
-      </div>
-
-      <div class="fw-toolbar">
-        <div class="fw-tabs">
-          <button
-            type="button"
-            class="fw-tab"
-            [class.fw-tab-active]="firmwareTab() === 'ino'"
-            (click)="firmwareTab.set('ino')"
-          >
-            controller.ino
-          </button>
-          <button
-            type="button"
-            class="fw-tab"
-            [class.fw-tab-active]="firmwareTab() === 'readme'"
-            (click)="firmwareTab.set('readme')"
-          >
-            README.md
-          </button>
-        </div>
-        <button type="button" class="btn btn-outline" (click)="copyFirmwareFile()">
-          <app-icon name="copy" [size]="14" />
-          کپی
-        </button>
-        <button type="button" class="btn btn-primary" (click)="downloadFirmwareFile()">
-          <app-icon name="download" [size]="14" />
-          دانلود
-        </button>
-      </div>
-
-      @if (firmwareTab() === 'ino') {
-        <pre class="fw-code">{{ fw.ino }}</pre>
-      } @else {
-        <div class="fw-code fw-md" [innerHTML]="readmeHtml()"></div>
-      }
-    </div>
-  </div>
-}

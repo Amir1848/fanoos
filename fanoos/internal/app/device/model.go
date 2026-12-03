@@ -11,9 +11,14 @@ type Device struct {
 	EnvironmentID int64     `gorm:"column:environment_id"`
 	DeviceType    int       `gorm:"column:device_type"`
 	Name          string
-	PositionX     float64 `gorm:"column:position_x"`
-	PositionY     float64 `gorm:"column:position_y"`
-	Rotation      float64
+	// ChipID is the provisioning identity of a controller board (its WiFi
+	// STA MAC, "AA:BB:CC:DD:EE:FF"). Only controllers have hardware; it is
+	// NULL for other device types. Devices fetch their config from
+	// GET /api/device/config by this chip_id.
+	ChipID    string  `gorm:"column:chip_id"`
+	PositionX float64 `gorm:"column:position_x"`
+	PositionY float64 `gorm:"column:position_y"`
+	Rotation  float64
 }
 
 type DeviceSaveDTO struct {
@@ -21,7 +26,9 @@ type DeviceSaveDTO struct {
 	EnvironmentID int64
 	DeviceType    int
 	Name          string
-	PositionX     float64
-	PositionY     float64
-	Rotation      float64
+	// ChipID is optional; empty clears it (and is rejected for non-controllers).
+	ChipID    string
+	PositionX float64
+	PositionY float64
+	Rotation  float64
 }

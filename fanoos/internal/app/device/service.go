@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/amir1848/fanoos/utils/dbutils"
 	"github.com/amir1848/fanoos/utils/mqttutils"
@@ -56,24 +57,87 @@ func handleDeviceStateUpdate(deviceGUID uuid.UUID, update mqttutils.StateUpdate)
 	}
 }
 
+// NormalizeChipID turns any reasonable MAC spelling ("aa:bb:cc:dd:ee:ff",
+// "AA-BB-CC-DD-EE-FF", "aabbccddeeff") into the canonical stored form
+// "AA:BB:CC:DD:EE:FF", or errors if it isn't a 6-byte MAC.
+func NormalizeChipID(raw string) (string, error) {
+	var hex strings.Builder
+	for _, r := range raw {
+		switch {
+		case r == ':' || r == '-' || r == ' ' || r == '\t':
+			// separator, ignore
+		case (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F'):
+			hex.WriteRune(r)
+		default:
+			return "", fmt.Errorf("chip id %q contains invalid character %q", raw, r)
+		}
+	}
+	s := strings.ToUpper(hex.String())
+	if len(s) != 12 {
+		return "", fmt.Errorf("chip id %q is not a 6-byte MAC address", raw)
+	}
+	return fmt.Sprintf("%s:%s:%s:%s:%s:%s", s[0:2], s[2:4], s[4:6], s[6:8], s[8:10], s[10:12]), nil
+}
+
+// validateChipID normalizes dto.ChipID (if set) and enforces that only
+// controllers carry one. Returns the normalized value ("" = no chip id).
+func validateChipID(dto *DeviceSaveDTO) (string, error) {
+	if dto.ChipID == "" {
+		return "", nil
+	}
+	if dto.DeviceType != TypeController {
+		return "", fmt.Errorf("only controller devices can have a chip id")
+	}
+	return NormalizeChipID(dto.ChipID)
+}
+
+// chipIDTaken reports whether another device already claims the chip id
+// (the UNIQUE constraint remains the race-condition backstop).
+func chipIDTaken(ctx context.Context, chipID string, excludeID int64) (bool, error) {
+	var count int64
+	err := dbutils.GetDB().WithContext(ctx).
+		Table("devices").
+		Where("chip_id = ? AND id <> ?", chipID, excludeID).
+		Count(&count).Error
+	return count > 0, err
+}
+
 func CreateDevice(ctx context.Context, dto *DeviceSaveDTO) (*Device, error) {
 	if !IsValidType(dto.DeviceType) {
 		return nil, fmt.Errorf("invalid device type: %d", dto.DeviceType)
+	}
+
+	chipID, err := validateChipID(dto)
+	if err != nil {
+		return nil, err
+	}
+	if chipID != "" {
+		taken, err := chipIDTaken(ctx, chipID, 0)
+		if err != nil {
+			return nil, err
+		}
+		if taken {
+			return nil, fmt.Errorf("chip id %s is already registered to another device", chipID)
+		}
 	}
 
 	d := Device{
 		EnvironmentID: dto.EnvironmentID,
 		DeviceType:    dto.DeviceType,
 		Name:          dto.Name,
+		ChipID:        chipID,
 		PositionX:     dto.PositionX,
 		PositionY:     dto.PositionY,
 		Rotation:      dto.Rotation,
 	}
 
-	err := dbutils.Transaction(func(tx *gorm.DB) error {
+	err = dbutils.Transaction(func(tx *gorm.DB) error {
 		return tx.Create(&d).Error
 	})
 	if err != nil {
+		if strings.Contains(err.Error(), "duplicate key") {
+			return nil, fmt.Errorf("chip id %s is already registered to another device", chipID)
+		}
 		return nil, err
 	}
 
@@ -85,10 +149,24 @@ func UpdateDevice(ctx context.Context, dto *DeviceSaveDTO) error {
 		return fmt.Errorf("invalid device type: %d", dto.DeviceType)
 	}
 
+	chipID, err := validateChipID(dto)
+	if err != nil {
+		return err
+	}
+	if chipID != "" {
+		taken, err := chipIDTaken(ctx, chipID, dto.ID)
+		if err != nil {
+			return err
+		}
+		if taken {
+			return fmt.Errorf("chip id %s is already registered to another device", chipID)
+		}
+	}
+
 	return dbutils.Transaction(func(tx *gorm.DB) error {
 		return tx.Exec(
-			`UPDATE devices SET device_type = ?, name = ?, position_x = ?, position_y = ?, rotation = ? WHERE id = ?`,
-			dto.DeviceType, dto.Name, dto.PositionX, dto.PositionY, dto.Rotation, dto.ID,
+			`UPDATE devices SET device_type = ?, name = ?, chip_id = NULLIF(?, ''), position_x = ?, position_y = ?, rotation = ? WHERE id = ?`,
+			dto.DeviceType, dto.Name, chipID, dto.PositionX, dto.PositionY, dto.Rotation, dto.ID,
 		).Error
 	})
 }

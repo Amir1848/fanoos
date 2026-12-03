@@ -4,16 +4,16 @@
 
 ## 1. Project Summary
 
-Fanoos is a home automation platform. Users define a home's electrical/device layout ("environment"), the backend compiles that layout into firmware for a cheap microcontroller (ESP32), and the microcontroller executes it in the field, communicating back to the backend over MQTT.
+Fanoos is a home automation platform. Users define a home's electrical/device layout ("environment"), the backend serves that layout as configuration to a cheap microcontroller (ESP32) over HTTP, and the microcontroller — running one generic firmware — executes it in the field, communicating back to the backend over MQTT.
 
 ## 2. Components
 
 | Component | Responsibility | Language / Stack | Repo Location | Status |
 |---|---|---|---|---|
-| Backend server | User management, personal access tokens, environment/home-architecture definitions, ESP32 program generation, MQTT API, serves the built frontend | Go | `/fanoos` | Active |
-| Frontend application | UI for managing users, environments, and home architecture; talks to the backend server; also hosts the mobile PWA (see below) | Angular | `/frontend` | Active |
+| Backend server | User management, personal access tokens, environment/home-architecture definitions, device config API for ESP32 provisioning, MQTT API, serves the built frontend | Go | `/fanoos` | Active |
+| Frontend application | UI for managing users, environments, and home architecture; controller chip-id registration and wiring view; talks to the backend server; also hosts the mobile PWA (see below) | Angular | `/frontend` | Active |
 | MQTT broker | Message bus between the backend and ESP32 devices | Eclipse Mosquitto (Docker image) | — | Planned |
-| ESP32 firmware | Executes the compiled home-architecture program on-device; publishes/subscribes to MQTT topics | C/C++ (Arduino) | `/firmware/controller` | Active |
+| ESP32 firmware | One generic build for all boards; fetches its per-device config from the backend at boot, caches it in NVS, then executes it on-device; publishes/subscribes to MQTT topics | C/C++ (Arduino) | `/firmware/controller` | Active |
 | PostgreSQL database | Persistent storage for the backend server | PostgreSQL | — | Active — see §5 |
 | Assistant LLM | Chat/assistant text backend: relays user conversation to an OpenAI-compatible LLM API (device tool-calling planned) | External API (OpenAI-compatible, default DeepSeek via reverse proxy) | — | Active (text chat) — see §9 |
 | Whisper STT sidecar | Speech-to-text for assistant voice input (whisper.cpp `whisper-server`) | Docker image `ghcr.nju.edu.cn/ggml-org/whisper.cpp:main` (NJU mirror of `ghcr.io/ggml-org/whisper.cpp:main` — runflare/arvan mirrors don't proxy ghcr.io) | — | Active — see §9 |
@@ -26,15 +26,14 @@ flowchart LR
     Frontend -->|REST/HTTP API| Backend[Go Backend Server]
     Backend -->|reads/writes| DB[(PostgreSQL)]
     Backend -->|publishes config,\nsubscribes to state| Broker[Mosquitto MQTT Broker]
-    Broker <-->|MQTT| ESP32[ESP32 Device]
-    Backend -->|generates & delivers| Firmware[Compiled ESP32 Program]
-    Firmware --> ESP32
+    Backend -->|serves device config| ESP32[ESP32 Device]
+    Broker <-->|MQTT| ESP32
 ```
 
 1. User authenticates against the backend and manages environments/home architecture through the frontend.
 2. The backend persists all definitions (users, tokens, environments, device layouts) in PostgreSQL.
-3. The backend compiles a home-architecture definition into an executable program for the target ESP32 device.
-4. At runtime, the backend and ESP32 exchange commands/state over MQTT via the Mosquitto broker (backend never talks to a device directly over TCP).
+3. The ESP32 runs one generic firmware; at boot it fetches its per-device config (environment, GUIDs, circuits, GPIO pins) from the backend over HTTP by its registered chip ID, caches it in NVS, and executes it. Runtime commands/state flow over MQTT only.
+4. At runtime, the backend and ESP32 exchange commands/state over MQTT via the Mosquitto broker (backend never talks to a device directly over TCP for commands/state).
 
 ### Mobile PWA (installable web app)
 
@@ -51,10 +50,9 @@ The mobile experience is a PWA built into the same Angular app — no separate c
 - Responsibilities:
   - User management (accounts, roles/permissions). `/api/users/create|update|delete` are guarded by `users.{create,update,delete}` resource keys (constants in `internal/app/users/resources.go`; `users.update` seeded in migration `000020`); the `all-users` dataview requires `users.view`. Leaving the password empty on update keeps the current one.
   - Personal access token issuance and validation (used for API auth and, later, device auth).
-  - CRUD for "environments" — a home's electrical/device layout (e.g., light locations, switches, desired control behavior). Declaring an environment and modifying its contents — `POST /api/environments/create|update|delete`, device CRUD (`POST /api/devices/create|update|delete`), device links (`POST /api/device-links/create|delete`), and light commands (`POST /api/devices/command/light`) — is guarded by the single resource key `environments.manage` (constant in `internal/app/environment/resources.go`, seeded in migration `000019`). Device state reads (`GET /api/devices/:id/state/*`) and firmware generation (`GET /api/devices/:id/firmware`) require the same key.
-  - Compiling an environment definition into an executable ESP32 program.
+   - CRUD for "environments" — a home's electrical/device layout (e.g., light locations, switches, desired control behavior). Declaring an environment and modifying its contents — `POST /api/environments/create|update|delete`, device CRUD (`POST /api/devices/create|update|delete`), device links (`POST /api/device-links/create|delete`), and light commands (`POST /api/devices/command/light`) — is guarded by the single resource key `environments.manage` (constant in `internal/app/environment/resources.go`, seeded in migration `000019`). Device state reads (`GET /api/devices/:id/state/*`) and the wiring view (`GET /api/devices/:id/wiring`) require the same key.
+   - Device provisioning/config (`internal/app/deviceconfig`): the ESP32 firmware is generic; boards are registered on controller devices by chip ID (WiFi STA MAC, stored in `devices.chip_id`, migration `000022`; device create/update accepts `chipId`, normalized to uppercase `AA:BB:CC:DD:EE:FF` form, controllers only). `GET /api/device/config?chip=…` is device-facing and **public** (no user session — a board has none): it resolves the chip to its controller and returns the runtime config `{environmentId, controllerGuid, circuits:[{guid,name,outputPin,buttonPin,activeHigh}], controllerButtonPin}`. Unknown chip → 404 (firmware keeps polling). `GET /api/devices/:id/wiring` (protected, `environments.manage`) returns the installer-facing pin table for the UI. The GPIO pin plan is deterministic and computed, not stored: circuit 1 → built-in LED GPIO 2 + button GPIO 5, one output+button pair per circuit, controller button GPIO 4, max 8 circuits (see `deviceconfig/service.go`). Chip ID is an identifier, not a credential — accepted v1 risk and follow-ups in `docs/plans/config-driven-firmware.md` (Security notes).
   - MQTT client/API for communicating with ESP32 devices through the broker. The client lives in `/fanoos/utils/mqttutils`, connects on process startup (auto-reconnecting, non-fatal if the broker is briefly unavailable), and is used by domain packages like `device` to publish commands. `POST /api/devices/command/light` (body: `{deviceId, on}`) looks up the device's environment/GUID/type and publishes `{"on":bool}` to its `cmd` topic. The client also subscribes to every device's `state` topic (`home/+/device/+/state`); each message is persisted to the `device_states` table (keyed by device GUID) via a handler the `device` package registers with `mqttutils.SetStateHandler`, rather than being cached in memory — this keeps state readable/consistent no matter which backend instance handles a given request (running multiple instances still needs a unique `MQTT_CLIENT_ID` per instance, which is not yet solved). `GET /api/devices/:id/state/light` reads that table for a given device (`{on, online, ts, known}`, where `known` is false until a `device_states` row exists for it). `GET /api/devices/:id/state/controller` is the analogous read for a controller — same table, but returns `{online, ts, known}` only, since controllers have no `on` concept (`is_on` is meaningless for them and intentionally omitted).
-  - Firmware source generation: `GET /api/devices/:id/firmware` returns `{ino, readme}` for a controller device (the environment editor's "get source code" action). The `internal/app/firmware` package renders two embedded Go `text/template`s (`templates/controller.ino.tmpl`, `templates/README.md.tmpl`) over the controller's linked toggle circuits — the same sketch shape as `/firmware/controller/controller.ino`, with identity/GUIDs baked in from the database and per-circuit GPIOs allocated from a fixed, deterministic pin plan (circuit 1 on the built-in LED, GPIO 2; one output+button pair per circuit; controller button on GPIO 4; max 8 circuits). WiFi/broker settings are placeholders the installer edits in a marked `USER CONFIGURATION` block. The README documents the wiring plan (pins, buttons, relay polarity, power) and how to reorder circuits/remap pins in the generated `CIRCUITS[]` table.
   - Serves the built Angular frontend as static assets (single deployable artifact).
   - AI assistant (chat + device tools): `POST /api/assistant/chat` (session/PAT-protected, body `{messages: [{role, content}]}`) — handler and device tool wiring in `/fanoos/internal/app/assistant/tools`, provider loop in `/fanoos/internal/app/assistant`. The backend prepends a system prompt containing the user's light inventory, declares `turn_light`/`get_light_state` tools, relays the conversation to an **OpenAI-compatible** `/chat/completions` endpoint with `stream: true`, executes the model's tool calls through the existing device services, and pipes everything back as Server-Sent Events: `data: {"delta": "…"}` per text chunk, `data: {"action": {…}}` per executed tool, optional `data: {"error": "…"}`, final `data: [DONE]` (≤5 tool rounds per request). Config via env vars only: `ASSISTANT_BASE_URL`, `ASSISTANT_API_KEY` (required — endpoint returns 503 until set), `ASSISTANT_MODEL` (default `deepseek/deepseek-v4-pro`). Requests to the provider include `Authorization: Bearer <key>`; the key never reaches the frontend. See §9.
   - Assistant voice input (STT): `POST /api/assistant/transcribe` (session/PAT-protected, multipart `audio` field, ≤10 MB) in `/fanoos/internal/app/assistant/tools/transcribe.go` — forwards the audio to the whisper.cpp sidecar's `/inference` endpoint (OpenAI-style JSON response) and returns `{text}`. The whisper sidecar is reachable only from the backend/localhost, never exposed publicly. Config: `WHISPER_URL` (default `http://localhost:8080`). See §9.
@@ -69,7 +67,7 @@ The backend uses PostgreSQL as its primary datastore. Expected data owned here:
 - **Personal access tokens** — issued tokens, scopes, expiry, revocation state.
 - **Sessions** — server-side login sessions (`token_hash` PK, `user_id` FK with cascade delete, `created_at`/`expires_at`/`last_used_at`); migration `000021`. Deleting a user or a session row immediately revokes the cookie.
 - **Environments** — home/device layout definitions (rooms, devices, wiring/control relationships).
-- **Devices** — registered ESP32 devices, their identity, and which environment they belong to. Each device has both an internal integer `id` (used only for foreign keys/joins, e.g. `device_links`) and a database-generated `guid` (UUID, unique, immutable) — the `guid` is the external-facing identifier meant for addressing a device from outside the DB (a controller, and later firmware/MQTT), so that never leaks or depends on the sequential internal id.
+- **Devices** — registered ESP32 devices, their identity, and which environment they belong to. Each device has both an internal integer `id` (used only for foreign keys/joins, e.g. `device_links`) and a database-generated `guid` (UUID, unique, immutable) — the `guid` is the external-facing identifier meant for addressing a device from outside the DB (a controller, and later firmware/MQTT), so that never leaks or depends on the sequential internal id. Controllers additionally carry `chip_id` (WiFi STA MAC, nullable, unique) — the provisioning identity a board uses to fetch its config (see §7).
 - **Device state** — `device_states` table, one row per device that has reported over MQTT, keyed by device `guid`: last-known `is_on`, `online`, and report timestamp (`ts`).
 
 Conventions:
@@ -94,17 +92,19 @@ Notes:
 
 ## 7. ESP32 Firmware
 
-- Lives in `/firmware/controller` (Arduino sketch). Built and flashed via Arduino IDE or `arduino-cli`; depends only on `PubSubClient` (Nick O'Leary).
-- Runs the program generated by the backend from an environment definition (today: device identity hardcoded into the sketch; later: provisioned at install time).
-- Communicates exclusively over MQTT with the broker — no direct connection to the backend or database.
+- One generic build for every controller board, in `/firmware/controller` (Arduino sketch). Built and flashed via Arduino IDE or `arduino-cli`; depends on `PubSubClient` (Nick O'Leary) and `ArduinoJson` (Benoit Blanchon, 7.x).
+- **Config-driven, not code-generated.** Nothing device-specific is hardcoded. At boot the board loads its config from NVS (`Preferences`); if none is stored it enters **claim mode**: it prints its own MAC ("chip id") on serial, blinks the built-in LED, and polls `GET /api/device/config?chip=…` every 10 s until the MAC is registered on a controller device (UI or `POST /api/devices/update` with `chipId`); then it saves the config to NVS and reboots into normal operation. Factory reset: hold the controller button ~5 s while powering on → NVS wiped → claim mode again.
+- The config payload shape and the deterministic pin plan are defined by `internal/app/deviceconfig` (see §4). The USER CONFIGURATION block in the sketch still holds WiFi SSID/password, broker host/port, and the backend URL — the only edits ever needed before flashing.
+- Runtime communication with the broker is **MQTT only** — commands and state never touch HTTP. The one-time config fetch at provisioning is the only direct HTTP call to the backend (amends the old "MQTT only" ground rule; see `docs/plans/config-driven-firmware.md`). The cached NVS config means the board keeps running offline.
 - One physical board opens one MQTT connection and plays two roles over it: the controller itself (reports momentary button presses on its own `state` topic with a Last Will that marks it offline) and every light circuit wired to it (each light has its own independent `cmd`/`state` topics under its own GUID). Local control (physical buttons, relay outputs) keeps working when the network is down — per project principle, manual operation always has priority.
-- Open item: device provisioning/authentication flow (how a device obtains its identity and initial config) is not yet defined — today the GUIDs/env ID are baked into `controller.ino` at flash time.
-- Until real hardware/firmware exists for a flow, `/fanoos/cmd/simulator` still implements the device side of the MQTT contract below, so backend MQTT integration can be built and tested without ESP32 hardware. Run one process per simulated controller board: it reports its own `press` events (stdin `press`) and drives every light circuit wired to it via `device_links` (`link_type=1`) — applying `cmd` messages from the backend and reporting each circuit's state, plus stdin `<circuit-name> on|off` to simulate a manual toggle. Unlike real firmware, the simulator reads its circuits from Postgres at startup as a dev convenience (see `cmd/simulator/README.md`).
+- Config changes made in the UI apply on the next reboot (v1); a push-notification mechanism is planned (see `docs/plans/config-driven-firmware.md`).
+- `/fanoos/cmd/simulator` implements the device side end-to-end for development without hardware: it registers nothing itself — it identifies by `-chip` and fetches the same config endpoint the real firmware polls, then reports its own `press` events (stdin `press`) and drives every circuit in that config — applying `cmd` messages from the backend and reporting each circuit's state, plus stdin `<circuit-name> on|off` to simulate a manual toggle (see `cmd/simulator/README.md`).
 
 ## 8. MQTT Broker (Mosquitto)
 
 - Sits between the backend and all ESP32 devices; runs via `docker compose up mosquitto` (see §6). Anonymous auth is enabled for now (no per-device credentials yet — see open items below).
-- Topic naming scheme: `home/{environment_id}/device/{device_guid}/cmd` (backend → device) and `home/{environment_id}/device/{device_guid}/state` (device → backend), where `device_guid` is the `devices.guid` UUID (not the internal integer `id`, which is never exposed to MQTT/firmware). Both are published retained, QoS 1.
+- MQTT carries **runtime** traffic only. Initial config/provisioning is a separate one-time HTTP call from the device to the backend (§7) — the broker is never involved in it.
+- Topic naming scheme: `home/{environment_id}/device/{device_guid}/cmd` (backend → device) and `home/{environment_id}/device/{device_guid}/state` (device → backend), where `device_guid` is the `devices.guid` UUID (not the internal integer `id`, which is never exposed to MQTT/firmware). Both are published retained, QoS 1. Device MQTT client IDs are derived from the controller GUID's first token (`esp32-e1095eea`); claim-mode boards (not yet configured) use a MAC-based id.
 - Payload shape (JSON):
   - Light state: `{"type":"light","on":bool,"online":bool,"ts":unix_seconds}`
   - Light cmd: `{"on":bool}`
@@ -151,7 +151,7 @@ Design decisions:
 
 ## 10. Open Questions / Not Yet Decided
 
-- Device provisioning flow (how an ESP32 gets its first config/credentials).
+- ~~Device provisioning flow (how an ESP32 gets its first config/credentials).~~ **Resolved:** chip-ID registration + HTTP config fetch, implemented — see `docs/plans/config-driven-firmware.md`. Open follow-ups from it: pairing secret at claim time, TLS on the config endpoint, per-device MQTT credentials (item below).
 - Per-device MQTT authentication and topic-level access control.
 - Backend-side mediation of `device_links` over MQTT (subscribing to controller state, publishing commands to linked lights) for the toggle link type.
 - Real-time state push to the frontend (likely WebSockets/SSE from the backend) — not yet specified.

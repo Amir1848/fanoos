@@ -4,9 +4,9 @@ import (
 	assistanttools "github.com/amir1848/fanoos/internal/app/assistant/tools"
 	"github.com/amir1848/fanoos/internal/app/auth"
 	"github.com/amir1848/fanoos/internal/app/device"
+	"github.com/amir1848/fanoos/internal/app/deviceconfig"
 	"github.com/amir1848/fanoos/internal/app/devicelink"
 	"github.com/amir1848/fanoos/internal/app/environment"
-	"github.com/amir1848/fanoos/internal/app/firmware"
 	"github.com/amir1848/fanoos/internal/app/patoken"
 	"github.com/amir1848/fanoos/internal/app/role"
 	"github.com/amir1848/fanoos/internal/app/roleresource"
@@ -17,6 +17,10 @@ import (
 
 func RegisterRoutes(r *gin.RouterGroup) {
 	auth.RegisterRoutes(r)
+
+	// Device-facing config endpoint — public on purpose (no user session;
+	// boards authenticate by their registered chip ID).
+	deviceconfig.RegisterPublicRoutes(r)
 
 	protected := r.Group("")
 	protected.Use(auth.AuthMiddleware())
@@ -30,7 +34,7 @@ func RegisterRoutes(r *gin.RouterGroup) {
 	environment.RegisterRoutes(protected)
 	device.RegisterRoutes(protected)
 	devicelink.RegisterRoutes(protected)
-	firmware.RegisterRoutes(protected)
+	deviceconfig.RegisterProtectedRoutes(protected)
 	assistanttools.RegisterRoutes(protected)
 }
 

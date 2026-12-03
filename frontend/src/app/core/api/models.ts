@@ -53,6 +53,8 @@ export interface DeviceListItem {
   environmentId: number;
   deviceType: number;
   name: string;
+  /** Provisioning identity of a controller board (WiFi MAC) — null for other device types. */
+  chipId: string | null;
   positionX: number;
   positionY: number;
   rotation: number;
@@ -63,6 +65,8 @@ export interface DeviceSave {
   environmentId: number;
   deviceType: number;
   name: string;
+  /** Empty string clears it; only controllers may set one. */
+  chipId: string | null;
   positionX: number;
   positionY: number;
   rotation: number;
@@ -94,9 +98,21 @@ export interface DeviceLinkSave {
   linkType: number;
 }
 
-export interface ControllerFirmware {
-  ino: string;
-  readme: string;
+/** Pin table for one controller board, served by GET /api/devices/:id/wiring. */
+export interface WiringCircuit {
+  index: number;
+  guid: string;
+  name: string;
+  outputPin: number;
+  buttonPin: number;
+  activeHigh: boolean;
+}
+
+export interface ControllerWiring {
+  deviceId: number;
+  name: string;
+  controllerButtonPin: number;
+  circuits: WiringCircuit[];
 }
 
 export type ChatRole = 'user' | 'assistant' | 'system';

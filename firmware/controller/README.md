@@ -1,85 +1,103 @@
-# ESP32 Controller Firmware
+# ESP32 Controller Firmware — generic build
 
-Real firmware for the controller board, replacing `cmd/simulator` for in hardware
-testing. Implements the same MQTT contract documented in
-[`docs/architucture.md`](../../docs/architucture.md) §8, so the backend talks to
-real hardware exactly as it talks to the simulator.
+One firmware for every controller board. There is no per-device code and no
+generated sketch anymore: the board fetches its configuration (environment
+ID, controller GUID, light circuits, GPIO pins) from the backend at boot and
+caches it in flash (NVS). Implements the MQTT contract documented in
+[`docs/architucture.md`](../../docs/architucture.md) §8 — the backend talks to real
+hardware exactly as it talks to `cmd/simulator`.
+
+Provisioning design: [`docs/plans/config-driven-firmware.md`](../../docs/plans/config-driven-firmware.md).
+
+## How a board gets configured (first boot)
+
+1. Open `controller.ino`, edit the **USER CONFIGURATION** block (WiFi SSID +
+   password, MQTT broker host/port, backend URL), and flash it — this is the
+   only edit ever needed.
+2. Open the serial monitor at 115200. With no stored config the board enters
+   **claim mode**: it prints its own MAC ("chip id"), blinks the built-in
+   LED, and polls `GET /api/device/config` every 10 s.
+3. Register that MAC on a controller device in the Fanoos UI (environment
+   editor → controller details → chip id), or via
+   `POST /api/devices/update` with `chipId` set.
+4. Within one poll the board fetches its config, saves it to NVS, and
+   reboots into normal operation.
+
+## Factory reset
+
+Hold the controller button (GPIO 4) while powering the board for ~5 s: the
+stored config is wiped and the board re-enters claim mode. Releasing earlier
+keeps the config. A normal boot (button released at power-on) skips the wait
+entirely.
 
 ## Hardware
 
-- ESP32 dev board (any variant with at least 4 free GPIOs).
-- One momentary pushbutton for the controller (`CONTROLLER_BUTTON_PIN`).
-- Per light circuit:
-  - One push-to-toggle button (`Circuit.buttonPin`) — optional, leave unwired if unused.
-  - One light output (`Circuit.lightPin`).
+- ESP32 dev board (any variant with enough free GPIOs).
+- One momentary pushbutton for the controller (pin comes from the config;
+  default GPIO 4, INPUT\_PULLUP, active LOW).
+- Per light circuit (pins come from the config's deterministic pin plan):
+  - One push-to-toggle button — optional, leave unwired if unused.
+  - One light output.
 
-By default, **"چراغ 1" is mapped to the board's built-in LED** (`LED_BUILTIN`,
-GPIO 2 on most ESP32 dev boards) so it can be turned on/off from the server with
-no external hardware wired up. The optional local toggle button needs nothing
-wired (its `INPUT_PULLUP` reads idle HIGH), so server-only control works on a
-bare board.
+Default pin plan (served by the backend, stable per circuit order — see the
+wiring view in the UI):
 
-Default wiring (edit the constants in `controller.ino` to match your board):
+| Circuit | Output GPIO | Button GPIO | Notes                          |
+| ------- | ----------- | ----------- | ------------------------------ |
+| 1       | 2           | 5           | Output = built-in LED (test with no wiring) |
+| 2       | 25          | 26          |                                |
+| 3       | 27          | 14          |                                |
+| 4       | 13          | 23          |                                |
+| 5       | 22          | 21          |                                |
+| 6       | 19          | 18          |                                |
+| 7       | 17          | 16          |                                |
+| 8       | 33          | 32          | Max 8 circuits per board       |
 
-| Function              | GPIO          | Notes                                 |
-| --------------------- | ------------- | ------------------------------------- |
-| Controller button     | 4             | Momentary, INPUT\_PULLUP, active LOW  |
-| Light 1 toggle button | 5             | INPUT\_PULLUP, active LOW (optional)  |
-| Light 1 output        | `LED_BUILTIN` | Built-in LED, active-HIGH             |
-
-Buttons idle HIGH (internal pull-up); a press pulls them LOW.
+Controller button: GPIO 4. Buttons idle HIGH (internal pull-up); a press
+pulls them LOW.
 
 Each circuit carries its own polarity in `activeHigh`: `true` for LEDs
-(HIGH = on), `false` for active-LOW relay modules (LOW = on). To drive a relay
-instead of the built-in LED, set `lightPin` to the relay GPIO and
-`activeHigh = false`.
+(HIGH = on), `false` for active-LOW relay modules (LOW = on). Circuit 1 on
+the built-in LED is active-HIGH.
 
-## Configuration
-
-Open `controller.ino` and edit the top block:
+## Configuration (USER CONFIGURATION block)
 
 ```cpp
 static const char* WIFI_SSID     = "YOUR_WIFI_SSID";
 static const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
-static const char* MQTT_BROKER_HOST = "192.168.1.10";  // your PC's LAN IP
+static const char* MQTT_BROKER_HOST = "192.168.1.10";  // broker's LAN IP
 static const uint16_t MQTT_BROKER_PORT = 1883;
+static const char* BACKEND_URL = "http://192.168.1.10:3000";
 ```
 
-Use the **LAN IP of the machine running Mosquitto** (`docker compose up
-mosquitto`), not `localhost` — that would resolve to the ESP32 itself.
-
-The device identity block below (`ENVIRONMENT_ID`, `CONTROLLER_GUID`, the
-`CIRCUITS[]` table) is already hardcoded to your database (env 4, controller
-`e1095eea-...`, light `2728e8e8-...`).
+Use the **LAN IP of the machine running Mosquitto and the backend** (`docker
+compose up`), not `localhost` — that would resolve to the ESP32 itself.
 
 ## Flash
 
 1. Install [Arduino IDE](https://www.arduino.cc/en/software) or use
    `arduino-cli`.
 2. Add ESP32 board support (Boards Manager → search "esp32").
-3. Install **PubSubClient** by Nick O'Leary via Library Manager.
+3. Install via Library Manager: **PubSubClient** (Nick O'Leary) and
+   **ArduinoJson** (Benoit Blanchon, 7.x).
 4. Open `controller.ino`, select your ESP32 board + port, upload.
 
 ## Behavior
 
-- On boot: connects WiFi, then MQTT with a Last Will of
-  `{"online":false}` on the controller's state topic. Once connected,
-  publishes `online:true` for the controller and every light (retained),
-  and subscribes to each light's `cmd` topic.
+- On boot: loads config from NVS. If absent → claim mode (see above).
+- Connects WiFi, then MQTT with a Last Will of `{"online":false}` on the
+  controller's state topic. Once connected, publishes `online:true` for the
+  controller and every light (retained), and subscribes to each light's
+  `cmd` topic.
 - Controller button press → emits the momentary `pressed:true` →
   `pressed:false` transition (150 ms pulse, same as `cmd/simulator`).
 - Light toggle button → flips the light locally and publishes the new
   state. Local action always wins and works even with the network down
-  (per project principle: manual control has priority).
+  (per project principle: manual control has priority). The cached NVS
+  config means the board also keeps running offline.
 - Light `cmd` `{"on":bool}` from the backend → drives the light and
   publishes the resulting state.
-
-## Multiple lights
-
-The `CIRCUITS[]` array makes adding lights a copy-paste job — add another
-`{ guid, name, lightPin, activeHigh, buttonPin, false, false, false }` row. The MQTT
-contract already gives each light its own `cmd`/`state` topics under its own
-GUID, so no backend change is needed.
+- Config changes made in the UI apply on the next reboot (v1).
 
 ## Time source
 

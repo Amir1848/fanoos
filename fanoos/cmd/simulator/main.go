@@ -1,24 +1,27 @@
 // Command simulator stands in for real ESP32 firmware during development.
-// It speaks the same MQTT topic/payload contract firmware will eventually
-// use (see docs/architucture.md §8), so backend MQTT integration can be
-// built and tested without physical hardware. It always plays the role of
-// one ESP32 controller board: reporting its own press events, plus driving
-// every light circuit wired to it (discovered from device_links, see
-// loadCircuits) by applying `cmd` messages from the backend and reporting
-// each circuit's resulting state.
+// It speaks the same MQTT topic/payload contract as /firmware/controller
+// (see docs/architucture.md §8), so backend MQTT integration can be built
+// and tested without physical hardware. It always plays the role of one
+// ESP32 controller board: reporting its own press events, plus driving
+// every light circuit wired to it by applying `cmd` messages from the
+// backend and reporting each circuit's resulting state.
 //
-// Unlike real firmware (which never talks to the database directly, per
-// docs/architucture.md §7), this simulator reads the controller's circuits
-// from Postgres at startup purely as a dev convenience.
+// Like the real generic firmware (never the old database-reading behavior),
+// it identifies itself by its registered chip ID and fetches its config
+// from GET /api/device/config at startup — exercising the exact
+// provisioning path a physical board uses (see
+// docs/plans/config-driven-firmware.md).
 package main
 
 import (
 	"bufio"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -26,25 +29,25 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/amir1848/fanoos/utils/dbutils"
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/google/uuid"
-	"gorm.io/gorm"
 )
 
-// Mirrors internal/app/device.TypeLight / TypeController. Not imported
-// directly: that package pulls in utils/mqttutils, whose init() connects to
-// the broker under a fixed client ID that would collide with this
-// simulator's own connections.
-const (
-	dbDeviceTypeLight      = 1
-	dbDeviceTypeController = 2
-)
+type circuitConfig struct {
+	GUID       string `json:"guid"`
+	Name       string `json:"name"`
+	OutputPin  int    `json:"outputPin"`
+	ButtonPin  int    `json:"buttonPin"`
+	ActiveHigh bool   `json:"activeHigh"`
+}
 
-// linkTypeToggle marks a device_links row as "controller toggles light"
-// (see devicelink.LinkTypeToggle). Today this is the only link type; the
-// simulator drives every light linked to the controller this way.
-const linkTypeToggle = 1
+// controllerConfig mirrors the GET /api/device/config response.
+type controllerConfig struct {
+	EnvironmentID       int64           `json:"environmentId"`
+	ControllerGUID      string          `json:"controllerGuid"`
+	Circuits            []circuitConfig `json:"circuits"`
+	ControllerButtonPin int             `json:"controllerButtonPin"`
+}
 
 type controllerState struct {
 	Type    string `json:"type"`
@@ -71,6 +74,8 @@ type lightCmd struct {
 type circuit struct {
 	name       string
 	guid       uuid.UUID
+	outputPin  int
+	buttonPin  int
 	cmdTopic   string
 	stateTopic string
 
@@ -81,22 +86,44 @@ type circuit struct {
 
 func main() {
 	broker := flag.String("broker", "tcp://localhost:1883", "MQTT broker address")
-	controllerGUIDFlag := flag.String("controller", "", "controller device GUID (devices.guid); its linked light circuits are simulated too")
+	backend := flag.String("backend", "http://localhost:3000", "backend base URL (serves /api/device/config)")
+	chip := flag.String("chip", "", "this board's registered chip ID (WiFi STA MAC, e.g. AA:BB:CC:DD:EE:FF)")
 	flag.Parse()
 
-	if *controllerGUIDFlag == "" {
-		log.Fatal("-controller is required")
+	if *chip == "" {
+		log.Fatal("-chip is required (register it on a controller device in the UI, or via POST /api/devices/update)")
 	}
-	controllerGUID, err := uuid.Parse(*controllerGUIDFlag)
+
+	cfg, err := fetchConfig(*backend, *chip)
 	if err != nil {
-		log.Fatalf("invalid -controller %q: not a GUID: %v", *controllerGUIDFlag, err)
+		log.Fatalf("fetching config for chip %s: %v", *chip, err)
 	}
 
-	envID, controllerName, circuits := loadCircuits(controllerGUID)
+	controllerGUID, err := uuid.Parse(cfg.ControllerGUID)
+	if err != nil {
+		log.Fatalf("config has invalid controller GUID %q: %v", cfg.ControllerGUID, err)
+	}
 
-	log.Printf("controller %q (%s), env=%d, %d circuit(s):", controllerName, controllerGUID, envID, len(circuits))
+	envID := cfg.EnvironmentID
+	circuits := make([]*circuit, 0, len(cfg.Circuits))
+	for _, cc := range cfg.Circuits {
+		g, err := uuid.Parse(cc.GUID)
+		if err != nil {
+			log.Fatalf("circuit %q has invalid GUID %q: %v", cc.Name, cc.GUID, err)
+		}
+		circuits = append(circuits, &circuit{
+			name:       cc.Name,
+			guid:       g,
+			outputPin:  cc.OutputPin,
+			buttonPin:  cc.ButtonPin,
+			cmdTopic:   fmt.Sprintf("home/%d/device/%s/cmd", envID, g),
+			stateTopic: fmt.Sprintf("home/%d/device/%s/state", envID, g),
+		})
+	}
+
+	log.Printf("controller %s, env=%d, %d circuit(s):", controllerGUID, envID, len(circuits))
 	for _, c := range circuits {
-		log.Printf("  - %s (%s)", c.name, c.guid)
+		log.Printf("  - %s (%s) out=GPIO%d btn=GPIO%d", c.name, c.guid, c.outputPin, c.buttonPin)
 	}
 
 	controllerClient, controllerStateTopic := connectController(*broker, envID, controllerGUID)
@@ -124,56 +151,37 @@ func main() {
 	}
 }
 
-// loadCircuits looks up the controller device by GUID and every light
-// linked to it via a device_links row with link_type=1 (toggle)
-// (source_device_id=controller, target_device_id=light).
-func loadCircuits(controllerGUID uuid.UUID) (envID int64, controllerName string, circuits []*circuit) {
-	db := dbutils.GetDB()
-
-	var ctrl struct {
-		ID            int64
-		EnvironmentID int64
-		Name          string
-		DeviceType    int
-	}
-	err := db.Table("devices").
-		Select("id, environment_id, name, device_type").
-		Where("guid = ?", controllerGUID).
-		Take(&ctrl).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		log.Fatalf("controller device %s not found", controllerGUID)
-	} else if err != nil {
-		log.Fatalf("looking up controller %s failed: %v", controllerGUID, err)
-	}
-	if ctrl.DeviceType != dbDeviceTypeController {
-		log.Fatalf("device %s (%q) is not a controller (device_type=%d)", controllerGUID, ctrl.Name, ctrl.DeviceType)
-	}
-
-	var rows []struct {
-		GUID uuid.UUID
-		Name string
-	}
-	err = db.Table("device_links dl").
-		Select("d.guid AS guid, d.name AS name").
-		Joins("JOIN devices d ON d.id = dl.target_device_id").
-		Where("dl.source_device_id = ? AND dl.link_type = ? AND d.device_type = ?", ctrl.ID, linkTypeToggle, dbDeviceTypeLight).
-		Order("d.id").
-		Scan(&rows).Error
+// fetchConfig hits GET /api/device/config?chip=..., the same endpoint the
+// generic firmware polls in claim mode.
+func fetchConfig(backend, chip string) (*controllerConfig, error) {
+	u, err := url.Parse(strings.TrimRight(backend, "/") + "/api/device/config")
 	if err != nil {
-		log.Fatalf("looking up circuits for controller %s failed: %v", controllerGUID, err)
+		return nil, err
+	}
+	q := u.Query()
+	q.Set("chip", chip)
+	u.RawQuery = q.Encode()
+
+	resp, err := http.Get(u.String())
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
 	}
 
-	circuits = make([]*circuit, 0, len(rows))
-	for _, r := range rows {
-		circuits = append(circuits, &circuit{
-			name:       r.Name,
-			guid:       r.GUID,
-			cmdTopic:   fmt.Sprintf("home/%d/device/%s/cmd", ctrl.EnvironmentID, r.GUID),
-			stateTopic: fmt.Sprintf("home/%d/device/%s/state", ctrl.EnvironmentID, r.GUID),
-		})
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
-	return ctrl.EnvironmentID, ctrl.Name, circuits
+	var cfg controllerConfig
+	if err := json.Unmarshal(body, &cfg); err != nil {
+		return nil, fmt.Errorf("parsing response: %w", err)
+	}
+	return &cfg, nil
 }
 
 // connectController opens the controller's own MQTT connection and

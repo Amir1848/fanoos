@@ -16,6 +16,7 @@ func RegisterDataviews(r *gin.RouterGroup) {
 		EnvironmentId int64     `json:"environmentId"`
 		DeviceType    int       `json:"deviceType"`
 		Name          string    `json:"name"`
+		ChipId        *string   `json:"chipId"`
 		PositionX     float64   `json:"positionX"`
 		PositionY     float64   `json:"positionY"`
 		Rotation      float64   `json:"rotation"`
@@ -28,7 +29,7 @@ func RegisterDataviews(r *gin.RouterGroup) {
 			EnvironmentID int64
 			GUID          uuid.UUID
 		}) (*gorm.DB, error) {
-			q := db.Table("devices").Select("id, guid, environment_id, device_type, name, position_x, position_y, rotation")
+			q := db.Table("devices").Select("id, guid, environment_id, device_type, name, chip_id, position_x, position_y, rotation")
 			if params != nil && params.EnvironmentID != 0 {
 				q = q.Where("environment_id = ?", params.EnvironmentID)
 			}

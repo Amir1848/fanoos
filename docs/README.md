@@ -49,7 +49,8 @@ Responsibilities include:
 
 * Reading physical switch states
 * Controlling relays
-* Communicating with the server using MQTT
+* Fetching its configuration from the server over HTTP once at provisioning (then cached locally)
+* Communicating with the server using MQTT at runtime
 * Continuing local operation even if the server becomes unavailable
 
 The controller should always prioritize safety and manual operation.
@@ -58,14 +59,16 @@ The controller should always prioritize safety and manual operation.
 
 ## Communication
 
-Protocol:
+Protocols:
 
-* MQTT
+* HTTP — one-time config fetch at provisioning (the board asks the server for its own configuration by its registered chip ID)
+* MQTT — all runtime communication (commands and state)
 
 Communication model:
 
 ```
-ESP32 <------ MQTT ------> Go Server
+ESP32 <--- HTTP (config, once) ---> Go Server
+ESP32 <------ MQTT (runtime) ------> Go Server
 ```
 
 The server acts as the system brain while controllers execute commands locally.
@@ -117,7 +120,7 @@ When generating code or suggesting architectural improvements, always assume the
 * Existing home wiring must remain unchanged.
 * Physical switches always have priority over remote commands.
 * The ESP32 hardware has limited RAM and CPU resources.
-* MQTT is the primary communication protocol.
+* MQTT is the primary runtime communication protocol; the only direct HTTP call a device makes is the one-time config fetch at provisioning (see `docs/plans/config-driven-firmware.md`).
 * The Go server is responsible for orchestration, authentication, and automation logic.
 * Network failures are expected and must be handled gracefully.
 * Devices should continue operating locally during network outages.
