@@ -7,6 +7,7 @@ import (
 	"github.com/amir1848/fanoos/internal/app/deviceconfig"
 	"github.com/amir1848/fanoos/internal/app/devicelink"
 	"github.com/amir1848/fanoos/internal/app/environment"
+	"github.com/amir1848/fanoos/internal/app/firmware"
 	"github.com/amir1848/fanoos/internal/app/patoken"
 	"github.com/amir1848/fanoos/internal/app/role"
 	"github.com/amir1848/fanoos/internal/app/roleresource"
@@ -18,9 +19,11 @@ import (
 func RegisterRoutes(r *gin.RouterGroup) {
 	auth.RegisterRoutes(r)
 
-	// Device-facing config endpoint — public on purpose (no user session;
-	// boards authenticate by their registered chip ID).
+	// Device-facing endpoints — public on purpose (no user session; boards
+	// authenticate by their registered chip ID, and the generic sketch has
+	// no secrets).
 	deviceconfig.RegisterPublicRoutes(r)
+	firmware.RegisterPublicRoutes(r)
 
 	protected := r.Group("")
 	protected.Use(auth.AuthMiddleware())

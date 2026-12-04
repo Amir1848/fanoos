@@ -12,7 +12,7 @@ import (
 // RegisterPublicRoutes mounts the device-facing config endpoint. It lives
 // outside the auth middleware on purpose: an ESP32 board has no user session.
 // The chip ID is an identifier, not a credential — accepted v1 risk, see
-// docs/plans/config-driven-firmware.md (Security notes).
+// docs/architucture.md §10.
 func RegisterPublicRoutes(r *gin.RouterGroup) {
 	r.GET("/device/config", getDeviceConfig)
 }

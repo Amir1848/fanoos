@@ -7,7 +7,7 @@ caches it in flash (NVS). Implements the MQTT contract documented in
 [`docs/architucture.md`](../../docs/architucture.md) §8 — the backend talks to real
 hardware exactly as it talks to `cmd/simulator`.
 
-Provisioning design: [`docs/plans/config-driven-firmware.md`](../../docs/plans/config-driven-firmware.md).
+Provisioning design: [`docs/architucture.md`](../../docs/architucture.md) §7.
 
 ## How a board gets configured (first boot)
 

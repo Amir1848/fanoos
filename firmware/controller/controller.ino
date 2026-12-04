@@ -10,7 +10,7 @@
  * config is saved and the board reboots into normal operation.
  *
  * Register the MAC shown on serial in the environment editor (controller
- * details → chip id). See docs/plans/config-driven-firmware.md.
+ * details → chip id). See docs/architucture.md §7.
  *
  * After configuration, one board plays two roles over a single MQTT
  * connection:
@@ -41,18 +41,18 @@
 // ============================================================================
 //  USER CONFIGURATION — edit these to match your network
 // ============================================================================
-static const char* WIFI_SSID     = "honor";
-static const char* WIFI_PASSWORD = "amir1843";
+static const char* WIFI_SSID     = "YOUR_WIFI_SSID";
+static const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
 
 // Address of the Mosquitto broker the backend talks to.
 // For a local docker-compose broker on the same machine, use the host PC's
 // LAN IP (not "localhost" — that's the ESP32 itself).
-static const char* MQTT_BROKER_HOST = "192.168.43.173";
+static const char* MQTT_BROKER_HOST = "192.168.1.10";
 static const uint16_t MQTT_BROKER_PORT = 1883;
 
 // Address of the Fanoos backend serving GET /api/device/config
 // (the same host:port you open the web UI on).
-static const char* BACKEND_URL = "http://192.168.43.173:3000";
+static const char* BACKEND_URL = "http://192.168.1.10:3000";
 // ============================================================================
 
 // Max circuits must match the backend pin plan (deviceconfig.MaxCircuits).

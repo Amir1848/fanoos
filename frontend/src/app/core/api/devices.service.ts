@@ -2,7 +2,7 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { DataviewService } from './dataview.service';
-import { DeviceListItem, DeviceSave, LightState, ControllerState, ControllerWiring } from './models';
+import { DeviceListItem, DeviceSave, LightState, ControllerState, ControllerWiring, ControllerFirmwareSource } from './models';
 
 /** A single home's device layout — one page comfortably covers all of them. */
 const ALL_DEVICES_PAGE_SIZE = 500;
@@ -42,5 +42,9 @@ export class DevicesService {
 
   getWiring(deviceId: number): Observable<ControllerWiring> {
     return this.http.get<ControllerWiring>(`/api/devices/${deviceId}/wiring`);
+  }
+
+  getFirmwareSource(): Observable<ControllerFirmwareSource> {
+    return this.http.get<ControllerFirmwareSource>('/api/firmware/source');
   }
 }

@@ -98,6 +98,12 @@ export interface DeviceLinkSave {
   linkType: number;
 }
 
+/** The generic controller sketch + README, served by the public GET /api/firmware/source. */
+export interface ControllerFirmwareSource {
+  ino: string;
+  readme: string;
+}
+
 /** Pin table for one controller board, served by GET /api/devices/:id/wiring. */
 export interface WiringCircuit {
   index: number;

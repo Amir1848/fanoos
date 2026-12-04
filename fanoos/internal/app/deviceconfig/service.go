@@ -1,7 +1,7 @@
 // Package deviceconfig serves a controller board its own configuration:
 // the ESP32 firmware is generic, identifies itself by its registered chip ID
 // (WiFi STA MAC), and fetches environment/GUID/circuit/pin definitions from
-// here at boot (see docs/plans/config-driven-firmware.md). This replaces
+// here at boot (see docs/architucture.md §7). This replaces
 // the old per-device sketch generation.
 package deviceconfig
 

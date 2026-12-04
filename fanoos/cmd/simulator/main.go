@@ -9,8 +9,7 @@
 // Like the real generic firmware (never the old database-reading behavior),
 // it identifies itself by its registered chip ID and fetches its config
 // from GET /api/device/config at startup — exercising the exact
-// provisioning path a physical board uses (see
-// docs/plans/config-driven-firmware.md).
+// provisioning path a physical board uses (see docs/architucture.md §7).
 package main
 
 import (

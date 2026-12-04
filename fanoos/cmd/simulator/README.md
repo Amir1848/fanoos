@@ -11,7 +11,7 @@ messages from the backend and reporting each circuit's resulting state.
 Like the generic firmware, it identifies itself by a registered chip ID and
 fetches its config from `GET /api/device/config` at startup — the same
 provisioning path a physical board uses (see
-[`docs/plans/config-driven-firmware.md`](../../../docs/plans/config-driven-firmware.md)). It never
+[`docs/architucture.md`](../../../docs/architucture.md) §7). It never
 touches the database directly.
 
 ## Run a local broker

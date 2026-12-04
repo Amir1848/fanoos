@@ -120,7 +120,7 @@ When generating code or suggesting architectural improvements, always assume the
 * Existing home wiring must remain unchanged.
 * Physical switches always have priority over remote commands.
 * The ESP32 hardware has limited RAM and CPU resources.
-* MQTT is the primary runtime communication protocol; the only direct HTTP call a device makes is the one-time config fetch at provisioning (see `docs/plans/config-driven-firmware.md`).
+* MQTT is the primary runtime communication protocol; the only direct HTTP call a device makes is the one-time config fetch at provisioning.
 * The Go server is responsible for orchestration, authentication, and automation logic.
 * Network failures are expected and must be handled gracefully.
 * Devices should continue operating locally during network outages.
