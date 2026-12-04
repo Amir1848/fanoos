@@ -125,10 +125,12 @@ func CreateDevice(ctx context.Context, dto *DeviceSaveDTO) (*Device, error) {
 		EnvironmentID: dto.EnvironmentID,
 		DeviceType:    dto.DeviceType,
 		Name:          dto.Name,
-		ChipID:        chipID,
 		PositionX:     dto.PositionX,
 		PositionY:     dto.PositionY,
 		Rotation:      dto.Rotation,
+	}
+	if chipID != "" {
+		d.ChipID = &chipID
 	}
 
 	err = dbutils.Transaction(func(tx *gorm.DB) error {

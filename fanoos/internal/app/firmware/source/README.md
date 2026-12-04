@@ -15,8 +15,7 @@ Provisioning design: [`docs/architucture.md`](../../docs/architucture.md) §7.
    password, MQTT broker host/port, backend URL), and flash it — this is the
    only edit ever needed.
 2. Open the serial monitor at 115200. With no stored config the board enters
-   **claim mode**: it prints its own MAC ("chip id"), blinks the built-in
-   LED, and polls `GET /api/device/config` every 10 s.
+   **claim mode**: it prints its own MAC ("chip id") and polls `GET /api/device/config` every 10 s.
 3. Register that MAC on a controller device in the Fanoos UI (environment
    editor → controller details → chip id), or via
    `POST /api/devices/update` with `chipId` set.
@@ -25,22 +24,23 @@ Provisioning design: [`docs/architucture.md`](../../docs/architucture.md) §7.
 
 ## Factory reset
 
-Hold the controller button (GPIO 4) while powering the board for ~5 s: the
-stored config is wiped and the board re-enters claim mode. Releasing earlier
-keeps the config. A normal boot (button released at power-on) skips the wait
-entirely.
+Hold the button on the controller's currently stored GPIO (GPIO 4 by default)
+while powering the board for about 5 seconds. The board clears its stored config
+and re-enters claim mode. Releasing earlier keeps the config. If you have
+changed that button's GPIO in the editor, use the previously wired GPIO to reset,
+then move the button to the new GPIO.
 
 ## Hardware
 
-- ESP32 dev board (any variant with enough free GPIOs).
+- ESP32-WROOM-32 DevKit with the GPIOs shown in the wiring editor.
 - One momentary pushbutton for the controller (pin comes from the config;
   default GPIO 4, INPUT\_PULLUP, active LOW).
-- Per light circuit (pins come from the config's deterministic pin plan):
+- Per light circuit (pins come from the controller's wiring configuration):
   - One push-to-toggle button — optional, leave unwired if unused.
   - One light output.
 
-Default pin plan (served by the backend, stable per circuit order — see the
-wiring view in the UI):
+Select the controller in the environment editor and use the Wiring panel to
+set and save its GPIOs. The default pin plan is:
 
 | Circuit | Output GPIO | Button GPIO | Notes                          |
 | ------- | ----------- | ----------- | ------------------------------ |
@@ -53,7 +53,7 @@ wiring view in the UI):
 | 7       | 17          | 16          |                                |
 | 8       | 33          | 32          | Max 8 circuits per board       |
 
-Controller button: GPIO 4. Buttons idle HIGH (internal pull-up); a press
+Default controller button: GPIO 4. Buttons idle HIGH (internal pull-up); a press
 pulls them LOW.
 
 Each circuit carries its own polarity in `activeHigh`: `true` for LEDs
@@ -97,7 +97,7 @@ compose up`), not `localhost` — that would resolve to the ESP32 itself.
   config means the board also keeps running offline.
 - Light `cmd` `{"on":bool}` from the backend → drives the light and
   publishes the resulting state.
-- Config changes made in the UI apply on the next reboot (v1).
+- After saving GPIO changes for a provisioned board, use factory reset to reload the wiring configuration.
 
 ## Time source
 

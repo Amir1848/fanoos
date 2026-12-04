@@ -358,3 +358,14 @@
     font-weight: 600;
   }
 }
+
+.gpio-select {
+  min-width: 3.75rem;
+  padding: 4px 6px;
+}
+
+.controller-pin {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

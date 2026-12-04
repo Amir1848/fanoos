@@ -93,7 +93,11 @@ export class EnvironmentEditorComponent implements OnInit, AfterViewInit, OnDest
   private controllerStatePoll: Subscription | null = null;
 
   readonly wiringLoading = signal(false);
+  readonly wiringSaving = signal(false);
+  readonly wiringDirty = signal(false);
+  readonly wiringError = signal('');
   readonly wiring = signal<ControllerWiring | null>(null);
+  private wiringRequest: Subscription | null = null;
 
   readonly sourceLoading = signal(false);
   readonly firmware = signal<ControllerFirmwareSource | null>(null);
@@ -107,6 +111,11 @@ export class EnvironmentEditorComponent implements OnInit, AfterViewInit, OnDest
   readonly selectedDevice = computed(
     () => this.devices().find((d) => d.id === this.selectedDeviceId()) ?? null,
   );
+
+  private readonly wiringDeviceId = computed(() => {
+    const device = this.selectedDevice();
+    return device?.deviceType === DeviceType.Controller ? device.id : null;
+  });
 
   readonly selectedDeviceLinks = computed<SelectedDeviceLink[]>(() => {
     const id = this.selectedDeviceId();
@@ -131,17 +140,16 @@ export class EnvironmentEditorComponent implements OnInit, AfterViewInit, OnDest
       const device = this.selectedDevice();
       this.stopLightStatePoll();
       this.stopControllerStatePoll();
-      this.wiring.set(null);
       if (device?.deviceType === DeviceType.Light) {
         this.startLightStatePoll(device.id);
       } else if (device?.deviceType === DeviceType.Controller) {
         this.startControllerStatePoll(device.id);
-        this.loadWiring(device.id);
       } else {
         this.lightState.set(null);
         this.controllerState.set(null);
       }
     });
+    effect(() => this.loadWiring(this.wiringDeviceId()));
   }
 
   private environmentId(): number {
@@ -198,6 +206,7 @@ export class EnvironmentEditorComponent implements OnInit, AfterViewInit, OnDest
     this.stage?.destroy();
     this.stopLightStatePoll();
     this.stopControllerStatePoll();
+    this.wiringRequest?.unsubscribe();
   }
 
   private startLightStatePoll(deviceId: number): void {
@@ -471,6 +480,9 @@ export class EnvironmentEditorComponent implements OnInit, AfterViewInit, OnDest
           ...list,
           { id, sourceDeviceId, targetDeviceId, linkType },
         ]);
+        if (this.wiringDeviceId() === sourceDeviceId) {
+          this.loadWiring(sourceDeviceId);
+        }
         this.linkSourceId.set(null);
         this.render();
       },
@@ -483,9 +495,14 @@ export class EnvironmentEditorComponent implements OnInit, AfterViewInit, OnDest
   }
 
   deleteLink(linkId: number): void {
+    const link = this.links().find((item) => item.id === linkId);
     this.deviceLinksService.delete([linkId]).subscribe({
       next: () => {
         this.links.update((list) => list.filter((l) => l.id !== linkId));
+        const controllerId = this.wiringDeviceId();
+        if (controllerId !== null && (controllerId === link?.sourceDeviceId || controllerId === link?.targetDeviceId)) {
+          this.loadWiring(controllerId);
+        }
         this.render();
       },
       error: (err) => this.toast.error(apiErrorMessage(err, 'خطا در حذف اتصال')),
@@ -496,15 +513,63 @@ export class EnvironmentEditorComponent implements OnInit, AfterViewInit, OnDest
     return deviceTypeLabel(device.deviceType);
   }
 
-  private loadWiring(deviceId: number): void {
+  private loadWiring(deviceId: number | null): void {
+    this.wiringRequest?.unsubscribe();
+    this.wiring.set(null);
+    this.wiringDirty.set(false);
+    this.wiringError.set('');
+    if (deviceId === null) {
+      this.wiringLoading.set(false);
+      return;
+    }
+
     this.wiringLoading.set(true);
-    this.devicesService.getWiring(deviceId).subscribe({
+    this.wiringRequest = this.devicesService.getWiring(deviceId).subscribe({
       next: (wiring) => {
         this.wiringLoading.set(false);
         this.wiring.set(wiring);
       },
-      error: () => {
+      error: (err) => {
         this.wiringLoading.set(false);
+        this.wiringError.set(apiErrorMessage(err, 'خطا در دریافت نقشه سیم‌کشی'));
+      },
+    });
+  }
+
+  setControllerPin(pin: number): void {
+    this.wiring.update((wiring) => wiring && { ...wiring, controllerButtonPin: pin });
+    this.wiringDirty.set(true);
+  }
+
+  setCircuitPin(linkId: number, field: 'outputPin' | 'buttonPin', pin: number): void {
+    this.wiring.update((wiring) => wiring && {
+      ...wiring,
+      circuits: wiring.circuits.map((c) => c.linkId === linkId ? { ...c, [field]: pin } : c),
+    });
+    this.wiringDirty.set(true);
+  }
+
+  saveWiring(): void {
+    const draft = this.wiring();
+    if (!draft || this.wiringSaving()) {
+      return;
+    }
+    this.wiringSaving.set(true);
+    this.devicesService.updateWiring(draft.deviceId, {
+      controllerButtonPin: draft.controllerButtonPin,
+      circuits: draft.circuits.map(({ linkId, outputPin, buttonPin }) => ({ linkId, outputPin, buttonPin })),
+    }).subscribe({
+      next: (wiring) => {
+        this.wiringSaving.set(false);
+        if (this.wiring() === draft) {
+          this.wiring.set(wiring);
+          this.wiringDirty.set(false);
+        }
+        this.toast.success('تنظیمات GPIO ذخیره شد');
+      },
+      error: (err) => {
+        this.wiringSaving.set(false);
+        this.toast.error(apiErrorMessage(err, 'خطا در ذخیره تنظیمات GPIO'));
       },
     });
   }

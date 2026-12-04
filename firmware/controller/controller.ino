@@ -36,6 +36,7 @@
 #include <HTTPClient.h>
 #include <Preferences.h>
 #include <ArduinoJson.h>
+#include <esp_mac.h>
 #include <time.h>
 
 // ============================================================================
@@ -78,11 +79,6 @@ static uint8_t CIRCUIT_COUNT = 0;
 static String ENVIRONMENT_ID;
 static String CONTROLLER_GUID;
 static uint8_t CONTROLLER_BUTTON_PIN = 4;
-
-// On most ESP32 dev boards the built-in LED is on GPIO 2 and is active-HIGH.
-// It is also circuit 1's default output once configured; in claim mode it
-// blinks to show the board is waiting for registration.
-static const uint8_t BUILTIN_LED_PIN = 2;
 
 static const char* WIFI_HOSTNAME = "fanoos-controller";
 
@@ -388,11 +384,28 @@ static void connectWifi() {
 }
 
 // ---------------------------------------------------------------------------
-//  Claim mode: no stored config. Blink the built-in LED and poll the
+//  Claim mode: no stored config. Poll the
 //  backend's device-config API every CLAIM_POLL_MS until this board's MAC
 //  is registered on a controller device; then store the config and reboot.
 // ---------------------------------------------------------------------------
-static bool fetchConfigHttp(const String& mac, String& bodyOut) {
+static bool readStationMac(char (&address)[18]) {
+  uint8_t mac[6] = {};
+  esp_err_t result = esp_read_mac(mac, ESP_MAC_WIFI_STA);
+  if (result != ESP_OK) {
+    Serial.printf("[boot] could not read the Wi-Fi station MAC: %s\n", esp_err_to_name(result));
+    return false;
+  }
+  if (!(mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5])) {
+    Serial.println("[boot] Wi-Fi station MAC is all zeros");
+    return false;
+  }
+  snprintf(address, sizeof(address), "%02X:%02X:%02X:%02X:%02X:%02X",
+           (unsigned)mac[0], (unsigned)mac[1], (unsigned)mac[2],
+           (unsigned)mac[3], (unsigned)mac[4], (unsigned)mac[5]);
+  return true;
+}
+
+static bool fetchConfigHttp(const char* mac, String& bodyOut) {
   HTTPClient http;
   String url = String(BACKEND_URL) + "/api/device/config?chip=" + mac;
   if (!http.begin(url)) {
@@ -412,32 +425,20 @@ static bool fetchConfigHttp(const String& mac, String& bodyOut) {
   return code == 200;
 }
 
-static void claimMode() {
-  String mac = WiFi.macAddress();
+static void claimMode(const char* mac) {
   Serial.println("====================================================");
   Serial.println("[claim] no config stored — CLAIM MODE");
   Serial.printf("[claim] register this MAC on a controller device in the Fanoos UI:\n");
-  Serial.printf("[claim]   chip id: %s\n", mac.c_str());
+  Serial.printf("[claim]   chip id: %s\n", mac);
   Serial.printf("[claim] polling %s/api/device/config every %lu s\n",
                 BACKEND_URL, (unsigned long)(CLAIM_POLL_MS / 1000));
   Serial.println("====================================================");
 
   uint32_t lastPoll = 0;
-  uint32_t lastBlink = 0;
-  bool ledOn = false;
-
   for (;;) {
     connectWifi();
 
     uint32_t now = millis();
-    // Slow blink = unconfigured board.
-    if (now - lastBlink >= 500) {
-      lastBlink = now;
-      ledOn = !ledOn;
-      pinMode(BUILTIN_LED_PIN, OUTPUT);
-      digitalWrite(BUILTIN_LED_PIN, ledOn ? HIGH : LOW);
-    }
-
     if (WiFi.status() == WL_CONNECTED && now - lastPoll >= CLAIM_POLL_MS) {
       lastPoll = now;
       String body;
@@ -464,23 +465,28 @@ static void claimMode() {
 //  ~5 s to wipe the stored config and re-enter claim mode. A normal boot
 //  (button released) skips the wait entirely.
 // ---------------------------------------------------------------------------
-static void checkFactoryReset() {
+static bool checkFactoryReset() {
   pinMode(CONTROLLER_BUTTON_PIN, INPUT_PULLUP);
-  if (digitalRead(CONTROLLER_BUTTON_PIN) != LOW) return;
+  if (digitalRead(CONTROLLER_BUTTON_PIN) != LOW) return false;
 
   Serial.println("[reset] controller button held — waiting to confirm factory reset");
   uint32_t start = millis();
   while (digitalRead(CONTROLLER_BUTTON_PIN) == LOW) {
     if (millis() - start >= 5000) {
-      prefs.begin(CFG_NS, false);
-      prefs.clear();
+      if (!prefs.begin(CFG_NS, false)) {
+        Serial.println("[reset] could not open config storage");
+        return false;
+      }
+      bool cleared = prefs.clear();
       prefs.end();
-      Serial.println("[reset] stored config wiped — board will re-claim");
-      return;
+      Serial.println(cleared ? "[reset] stored config wiped — board will re-claim"
+                            : "[reset] could not clear stored config");
+      return cleared;
     }
     delay(10);
   }
   Serial.println("[reset] released early — keeping stored config");
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -488,16 +494,22 @@ static void checkFactoryReset() {
 // ---------------------------------------------------------------------------
 void setup() {
   Serial.begin(115200);
-  delay(100);
+  delay(1000);
   Serial.println("\n[boot] fanoos controller starting (generic firmware)");
 
-  checkFactoryReset();
+  char chipId[18];
+  bool hasChipId = readStationMac(chipId);
+  if (hasChipId) {
+    Serial.printf("[boot] this board's MAC (chip id): %s\n", chipId);
+  }
 
   WiFi.mode(WIFI_STA);
-  Serial.printf("[boot] this board's MAC (chip id): %s\n", WiFi.macAddress().c_str());
-
-  if (!loadStoredConfig()) {
-    claimMode();   // never returns; restarts the board once configured
+  if (!loadStoredConfig() || checkFactoryReset()) {
+    while (!hasChipId) {
+      delay(1000);
+      hasChipId = readStationMac(chipId);
+    }
+    claimMode(chipId);   // never returns; restarts the board once configured
   }
 
   Serial.printf("[boot] env=%s controller=%s circuits=%u\n",

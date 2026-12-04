@@ -106,6 +106,7 @@ export interface ControllerFirmwareSource {
 
 /** Pin table for one controller board, served by GET /api/devices/:id/wiring. */
 export interface WiringCircuit {
+  linkId: number;
   index: number;
   guid: string;
   name: string;
@@ -119,6 +120,12 @@ export interface ControllerWiring {
   name: string;
   controllerButtonPin: number;
   circuits: WiringCircuit[];
+  allowedPins: number[];
+}
+
+export interface ControllerWiringUpdate {
+  controllerButtonPin: number;
+  circuits: Pick<WiringCircuit, 'linkId' | 'outputPin' | 'buttonPin'>[];
 }
 
 export type ChatRole = 'user' | 'assistant' | 'system';

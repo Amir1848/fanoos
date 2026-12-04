@@ -146,7 +146,7 @@
             placeholder="AA:BB:CC:DD:EE:FF"
           />
           <p class="text-secondary firmware-hint">
-            MAC برد را از سریال مانیتور (حالت claim) بردارید و اینجا ثبت کنید؛ برد در بوت بعدی تنظیماتش را دریافت می‌کند.
+            MAC برد را از سریال مانیتور بردارید و اینجا ثبت کنید تا برد هنگام راه‌اندازی اولیه تنظیماتش را دریافت کند.
           </p>
         </div>
 
@@ -177,30 +177,60 @@
               <span class="spinner spinner-dark"></span>
               در حال دریافت نقشه سیم‌کشی…
             </div>
+          } @else if (wiringError()) {
+            <p class="text-secondary" role="alert">{{ wiringError() }}</p>
           } @else if (wiring(); as wiring) {
             <table class="wiring-table">
               <thead>
                 <tr>
                   <th>مدار</th>
-                  <th>خروجی</th>
-                  <th>دکمه</th>
+                  <th>GPIO خروجی</th>
+                  <th>GPIO دکمه</th>
                 </tr>
               </thead>
               <tbody>
-                @for (c of wiring.circuits; track c.guid) {
+                @for (c of wiring.circuits; track c.linkId) {
                   <tr>
                     <td>{{ c.index }}. {{ c.name }}</td>
-                    <td dir="ltr">GPIO {{ c.outputPin }}</td>
-                    <td dir="ltr">GPIO {{ c.buttonPin }}</td>
+                    <td>
+                      <select class="control gpio-select" dir="ltr"
+                        [attr.aria-label]="'GPIO خروجی ' + c.name" [disabled]="wiringSaving()"
+                        (change)="setCircuitPin(c.linkId, 'outputPin', +$any($event.target).value)">
+                        @for (pin of wiring.allowedPins; track pin) {
+                          <option [value]="pin" [selected]="pin === c.outputPin">{{ pin }}</option>
+                        }
+                      </select>
+                    </td>
+                    <td>
+                      <select class="control gpio-select" dir="ltr"
+                        [attr.aria-label]="'GPIO دکمه ' + c.name" [disabled]="wiringSaving()"
+                        (change)="setCircuitPin(c.linkId, 'buttonPin', +$any($event.target).value)">
+                        @for (pin of wiring.allowedPins; track pin) {
+                          <option [value]="pin" [selected]="pin === c.buttonPin">{{ pin }}</option>
+                        }
+                      </select>
+                    </td>
                   </tr>
+                } @empty {
+                  <tr><td colspan="3">مداری به این کنترلر متصل نیست.</td></tr>
                 }
               </tbody>
             </table>
-            <p class="text-secondary firmware-hint" dir="ltr">
-              Controller button: GPIO {{ wiring.controllerButtonPin }}
+            <label class="controller-pin">
+              GPIO دکمه کنترلر
+              <select class="control gpio-select" dir="ltr" [disabled]="wiringSaving()"
+                (change)="setControllerPin(+$any($event.target).value)">
+                @for (pin of wiring.allowedPins; track pin) {
+                  <option [value]="pin" [selected]="pin === wiring.controllerButtonPin">{{ pin }}</option>
+                }
+              </select>
+            </label>
+            <button type="button" class="btn btn-primary" [disabled]="!wiringDirty() || wiringSaving()" (click)="saveWiring()">
+              {{ wiringSaving() ? 'در حال ذخیره…' : 'ذخیره تنظیمات GPIO' }}
+            </button>
+            <p class="text-secondary firmware-hint">
+              برای اعمال تنظیمات روی بردی که قبلاً راه‌اندازی شده، بازنشانی کارخانه‌ای را با دکمه متصل به GPIO قبلی انجام دهید.
             </p>
-          } @else {
-            <p class="text-secondary">مداری به این کنترلر متصل نیست.</p>
           }
         </div>
       }

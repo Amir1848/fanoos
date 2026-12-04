@@ -15,7 +15,7 @@ type Device struct {
 	// STA MAC, "AA:BB:CC:DD:EE:FF"). Only controllers have hardware; it is
 	// NULL for other device types. Devices fetch their config from
 	// GET /api/device/config by this chip_id.
-	ChipID    string  `gorm:"column:chip_id"`
+	ChipID    *string `gorm:"column:chip_id"`
 	PositionX float64 `gorm:"column:position_x"`
 	PositionY float64 `gorm:"column:position_y"`
 	Rotation  float64

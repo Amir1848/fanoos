@@ -20,6 +20,7 @@ func RegisterPublicRoutes(r *gin.RouterGroup) {
 // RegisterProtectedRoutes mounts the installer-facing wiring view.
 func RegisterProtectedRoutes(r *gin.RouterGroup) {
 	r.GET("/devices/:id/wiring", auth.RequireResource(environment.ResourceManage), getWiring)
+	r.PUT("/devices/:id/wiring", auth.RequireResource(environment.ResourceManage), updateWiring)
 }
 
 func getDeviceConfig(ctx *gin.Context) {
@@ -57,5 +58,26 @@ func getWiring(ctx *gin.Context) {
 		return
 	}
 
+	ctx.JSON(http.StatusOK, wiring)
+}
+
+func updateWiring(ctx *gin.Context) {
+	id, err := strconv.ParseInt(ctx.Param("id"), 10, 64)
+	if err != nil {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": "invalid device id"})
+		return
+	}
+
+	var update WiringUpdate
+	if err := ctx.ShouldBindJSON(&update); err != nil {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	wiring, err := UpdateWiring(ctx.Request.Context(), id, update)
+	if err != nil {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	ctx.JSON(http.StatusOK, wiring)
 }

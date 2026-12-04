@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/amir1848/fanoos/internal/app/device"
+	"github.com/amir1848/fanoos/internal/app/deviceconfig"
 	"github.com/amir1848/fanoos/utils/dbutils"
 	"gorm.io/gorm"
 )
@@ -12,7 +13,7 @@ import (
 func CreateDeviceLink(ctx context.Context, dto *DeviceLinkSaveDTO) (int64, error) {
 	var linkID int64
 
-	err := dbutils.Transaction(func(tx *gorm.DB) error {
+	err := dbutils.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var sourceType, targetType int
 		if err := tx.Table("devices").Select("device_type").Where("id = ?", dto.SourceDeviceID).Scan(&sourceType).Error; err != nil {
 			return err
@@ -37,6 +38,18 @@ func CreateDeviceLink(ctx context.Context, dto *DeviceLinkSaveDTO) (int64, error
 			SourceDeviceID: dto.SourceDeviceID,
 			TargetDeviceID: dto.TargetDeviceID,
 			LinkType:       linkType,
+		}
+
+		if linkType == LinkTypeToggle {
+			controllerID := dto.SourceDeviceID
+			if sourceType != device.TypeController {
+				controllerID = dto.TargetDeviceID
+			}
+			output, button, err := deviceconfig.AllocateCircuitPins(tx, controllerID)
+			if err != nil {
+				return err
+			}
+			link.OutputPin, link.ButtonPin = &output, &button
 		}
 
 		if err := tx.Create(&link).Error; err != nil {
