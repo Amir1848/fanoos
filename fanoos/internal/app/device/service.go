@@ -264,7 +264,7 @@ func GetLightState(ctx context.Context, deviceID int64) (*LightStateDTO, error) 
 		Ts     int64
 	}
 	err = dbutils.GetDB().WithContext(ctx).
-		Table("device_states").
+		Table("relay_states").
 		Select("is_on, online, ts").
 		Where("device_guid = ?", target.GUID).
 		Take(&row).Error

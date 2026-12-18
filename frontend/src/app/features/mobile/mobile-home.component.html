@@ -35,7 +35,7 @@
   } @else if (circuits().length === 0) {
     <div class="empty">مداری ثبت نشده است</div>
   } @else {
-    <div class="section-title">مدارها</div>
+    <div class="section-title">رله‌های MK601</div>
     <div class="circuits">
       @for (circuit of circuits(); track circuit.id) {
         <div
@@ -44,7 +44,7 @@
           [class.off-device]="circuit.known && !circuit.online"
           (click)="toggle(circuit)"
         >
-          <div class="bulb">💡</div>
+          <div class="bulb">🔌</div>
           <div class="circuit-info">
             <div class="circuit-name">{{ circuit.name }}</div>
             <div class="circuit-status">

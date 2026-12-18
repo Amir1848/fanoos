@@ -1,0 +1,4 @@
+#pragma once
+#define WIFI_SSID "YOUR_WIFI_SSID"
+#define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
+#define SERVER_HOST "YOUR_SERVER_IP"

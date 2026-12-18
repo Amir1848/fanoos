@@ -46,7 +46,7 @@ func loadLights(ctx context.Context) ([]light, map[int64]string, error) {
 		SELECT e.name AS env_name, d.id AS device_id, d.name AS device_name, ds.is_on, ds.online
 		FROM devices d
 		JOIN environments e ON e.id = d.environment_id
-		LEFT JOIN device_states ds ON ds.device_guid = d.guid
+		LEFT JOIN relay_states ds ON ds.device_guid = d.guid
 		WHERE d.device_type = ?
 		ORDER BY e.id, d.id
 	`, device.TypeLight).Scan(&rows).Error

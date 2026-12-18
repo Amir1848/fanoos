@@ -1,18 +1,17 @@
 package deviceconfig
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 
 	"github.com/amir1848/fanoos/internal/app/auth"
 	"github.com/amir1848/fanoos/internal/app/environment"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
-// RegisterPublicRoutes mounts the device-facing config endpoint. It lives
-// outside the auth middleware on purpose: an ESP32 board has no user session.
-// The chip ID is an identifier, not a credential — accepted v1 risk, see
-// docs/architucture.md §10.
+// Test LAN only. Anyone with a registered MAC can read its relay keys.
 func RegisterPublicRoutes(r *gin.RouterGroup) {
 	r.GET("/device/config", getDeviceConfig)
 }
@@ -32,14 +31,16 @@ func getDeviceConfig(ctx *gin.Context) {
 		return
 	}
 
+	ctx.Header("Cache-Control", "no-store")
 	cfg, err := GetConfigByChip(c, chip)
 	if err != nil {
-		// Unknown chip → 404 so firmware can tell "not registered yet"
-		// (keep polling) apart from a server problem (5xx).
-		ctx.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			ctx.AbortWithStatus(http.StatusNotFound)
+		} else {
+			ctx.AbortWithStatus(http.StatusInternalServerError)
+		}
 		return
 	}
-
 	ctx.JSON(http.StatusOK, cfg)
 }
 
@@ -54,7 +55,7 @@ func getWiring(ctx *gin.Context) {
 
 	wiring, err := GetWiring(c, id)
 	if err != nil {
-		ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": "invalid relay settings or controller"})
 		return
 	}
 
@@ -70,13 +71,13 @@ func updateWiring(ctx *gin.Context) {
 
 	var update WiringUpdate
 	if err := ctx.ShouldBindJSON(&update); err != nil {
-		ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": "invalid relay settings or controller"})
 		return
 	}
 
 	wiring, err := UpdateWiring(ctx.Request.Context(), id, update)
 	if err != nil {
-		ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": "invalid relay settings or controller"})
 		return
 	}
 	ctx.JSON(http.StatusOK, wiring)

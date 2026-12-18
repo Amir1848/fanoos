@@ -18,14 +18,14 @@
       (click)="toggleLinkMode()"
     >
       <app-icon name="link" [size]="16" />
-      حالت اتصال سیم
+      اتصال رله
     </button>
   </div>
 </div>
 
 @if (linkMode()) {
   <div class="hint-bar">
-    یک چراغ و یک کنترلر را انتخاب کنید تا به هم متصل شوند. اتصال فقط بین یک چراغ و یک کنترلر ممکن است.
+    یک رله MK601 و یک کنترلر را انتخاب کنید تا به هم متصل شوند. اتصال فقط بین یک رله MK601 و یک کنترلر ممکن است.
   </div>
 }
 
@@ -72,7 +72,7 @@
 
       @if (device.deviceType === DeviceType.Light) {
         <div class="form-field">
-          <label>وضعیت چراغ</label>
+          <label>وضعیت رله MK601</label>
           @if (lightStateLoading() && !lightState()) {
             <div class="text-secondary light-status-row">
               <span class="spinner spinner-dark"></span>
@@ -145,92 +145,42 @@
             (blur)="saveChipId($any($event.target).value)"
             placeholder="AA:BB:CC:DD:EE:FF"
           />
-          <p class="text-secondary firmware-hint">
+          <p class="text-secondary chip-hint">
             MAC برد را از سریال مانیتور بردارید و اینجا ثبت کنید تا برد هنگام راه‌اندازی اولیه تنظیماتش را دریافت کند.
           </p>
         </div>
 
         <div class="form-field">
-          <label>سورس کد برد</label>
-          <button
-            type="button"
-            class="btn btn-outline"
-            [disabled]="sourceLoading()"
-            (click)="loadFirmwareSource()"
-          >
-            @if (sourceLoading()) {
-              <span class="spinner spinner-dark"></span>
-            } @else {
-              <app-icon name="code" [size]="16" />
-            }
-            دریافت سورس کد
-          </button>
-          <p class="text-secondary firmware-hint">
-            کد آردوینو عمومی است و برای همه برد‌ها یکسان — پس از فلش، فقط همین شناسه برد را ثبت کنید.
-          </p>
-        </div>
-
-        <div class="form-field">
-          <label>سیم‌کشی</label>
+          <label>تنظیمات رله‌های MK601</label>
           @if (wiringLoading()) {
             <div class="text-secondary light-status-row">
               <span class="spinner spinner-dark"></span>
-              در حال دریافت نقشه سیم‌کشی…
+              در حال دریافت تنظیمات رله‌ها…
             </div>
           } @else if (wiringError()) {
             <p class="text-secondary" role="alert">{{ wiringError() }}</p>
           } @else if (wiring(); as wiring) {
-            <table class="wiring-table">
-              <thead>
-                <tr>
-                  <th>مدار</th>
-                  <th>GPIO خروجی</th>
-                  <th>GPIO دکمه</th>
-                </tr>
-              </thead>
-              <tbody>
-                @for (c of wiring.circuits; track c.linkId) {
-                  <tr>
-                    <td>{{ c.index }}. {{ c.name }}</td>
-                    <td>
-                      <select class="control gpio-select" dir="ltr"
-                        [attr.aria-label]="'GPIO خروجی ' + c.name" [disabled]="wiringSaving()"
-                        (change)="setCircuitPin(c.linkId, 'outputPin', +$any($event.target).value)">
-                        @for (pin of wiring.allowedPins; track pin) {
-                          <option [value]="pin" [selected]="pin === c.outputPin">{{ pin }}</option>
-                        }
-                      </select>
-                    </td>
-                    <td>
-                      <select class="control gpio-select" dir="ltr"
-                        [attr.aria-label]="'GPIO دکمه ' + c.name" [disabled]="wiringSaving()"
-                        (change)="setCircuitPin(c.linkId, 'buttonPin', +$any($event.target).value)">
-                        @for (pin of wiring.allowedPins; track pin) {
-                          <option [value]="pin" [selected]="pin === c.buttonPin">{{ pin }}</option>
-                        }
-                      </select>
-                    </td>
-                  </tr>
-                } @empty {
-                  <tr><td colspan="3">مداری به این کنترلر متصل نیست.</td></tr>
-                }
-              </tbody>
-            </table>
-            <label class="controller-pin">
-              GPIO دکمه کنترلر
-              <select class="control gpio-select" dir="ltr" [disabled]="wiringSaving()"
-                (change)="setControllerPin(+$any($event.target).value)">
-                @for (pin of wiring.allowedPins; track pin) {
-                  <option [value]="pin" [selected]="pin === wiring.controllerButtonPin">{{ pin }}</option>
-                }
-              </select>
-            </label>
+            @for (c of wiring.circuits; track c.linkId) {
+              <fieldset class="relay-fields" [disabled]="wiringSaving()">
+                <legend>{{ c.name }}</legend>
+                <label>آدرس IP محلی
+                  <input class="control" dir="ltr" placeholder="10.42.0.215" [value]="c.ip"
+                    (input)="setRelay(c.linkId, 'ip', $any($event.target).value)" />
+                </label>
+                <label>کلید محلی Tuya
+                  <input class="control" dir="ltr" type="password" autocomplete="new-password"
+                    [placeholder]="c.keySet ? 'ذخیره شده، برای تغییر وارد کنید' : '۱۶ کاراکتر'"
+                    [value]="c.localKey ?? ''"
+                    (input)="setRelay(c.linkId, 'localKey', $any($event.target).value)" />
+                </label>
+              </fieldset>
+            } @empty {
+              <small>ابتدا رله را به کنترلر متصل کنید.</small>
+            }
             <button type="button" class="btn btn-primary" [disabled]="!wiringDirty() || wiringSaving()" (click)="saveWiring()">
-              {{ wiringSaving() ? 'در حال ذخیره…' : 'ذخیره تنظیمات GPIO' }}
+              {{ wiringSaving() ? 'در حال ذخیره…' : 'ذخیره تنظیمات رله‌ها' }}
             </button>
-            <p class="text-secondary firmware-hint">
-              برای اعمال تنظیمات روی بردی که قبلاً راه‌اندازی شده، بازنشانی کارخانه‌ای را با دکمه متصل به GPIO قبلی انجام دهید.
-            </p>
+            <small>پس از تغییر تنظیمات، برد را راه‌اندازی مجدد کنید.</small>
           }
         </div>
       }
@@ -260,54 +210,3 @@
     }
   </aside>
 </div>
-
-@if (firmware(); as fw) {
-  <div class="fw-overlay" (click)="closeFirmware()">
-    <div class="fw-dialog card" role="dialog" aria-modal="true" (click)="$event.stopPropagation()">
-      <div class="fw-header">
-        <h3 class="fw-title">
-          <app-icon name="code" [size]="16" />
-          سورس کد کنترلر
-        </h3>
-        <button type="button" class="btn btn-ghost icon-btn" (click)="closeFirmware()" title="بستن">
-          <app-icon name="close" [size]="16" />
-        </button>
-      </div>
-
-      <div class="fw-toolbar">
-        <div class="fw-tabs">
-          <button
-            type="button"
-            class="fw-tab"
-            [class.fw-tab-active]="firmwareTab() === 'ino'"
-            (click)="firmwareTab.set('ino')"
-          >
-            controller.ino
-          </button>
-          <button
-            type="button"
-            class="fw-tab"
-            [class.fw-tab-active]="firmwareTab() === 'readme'"
-            (click)="firmwareTab.set('readme')"
-          >
-            README.md
-          </button>
-        </div>
-        <button type="button" class="btn btn-outline" (click)="copyFirmwareFile()">
-          <app-icon name="copy" [size]="14" />
-          کپی
-        </button>
-        <button type="button" class="btn btn-primary" (click)="downloadFirmwareFile()">
-          <app-icon name="download" [size]="14" />
-          دانلود
-        </button>
-      </div>
-
-      @if (firmwareTab() === 'ino') {
-        <pre class="fw-code">{{ fw.ino }}</pre>
-      } @else {
-        <div class="fw-code fw-md" [innerHTML]="readmeHtml()"></div>
-      }
-    </div>
-  </div>
-}

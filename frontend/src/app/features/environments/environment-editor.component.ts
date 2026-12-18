@@ -18,12 +18,11 @@ import { EnvironmentsService } from '../../core/api/environments.service';
 import { DevicesService } from '../../core/api/devices.service';
 import { DeviceLinksService } from '../../core/api/device-links.service';
 import { apiErrorMessage } from '../../core/api/api-error';
-import { DeviceLinkListItem, DeviceListItem, EnvironmentListItem, LightState, ControllerState, ControllerWiring, ControllerFirmwareSource } from '../../core/api/models';
+import { DeviceLinkListItem, DeviceListItem, EnvironmentListItem, LightState, ControllerState, ControllerWiring } from '../../core/api/models';
 import { DEVICE_TYPES, DeviceType, DeviceTypeOption, deviceTypeLabel } from '../../core/device-types';
 import { ConfirmService } from '../../shared/confirm/confirm.service';
 import { ToastService } from '../../shared/toast/toast.service';
 import { IconComponent } from '../../shared/icon/icon.component';
-import { renderMarkdown } from '../../shared/markdown';
 
 const STAGE_WIDTH = 1400;
 const STAGE_HEIGHT = 800;
@@ -98,15 +97,6 @@ export class EnvironmentEditorComponent implements OnInit, AfterViewInit, OnDest
   readonly wiringError = signal('');
   readonly wiring = signal<ControllerWiring | null>(null);
   private wiringRequest: Subscription | null = null;
-
-  readonly sourceLoading = signal(false);
-  readonly firmware = signal<ControllerFirmwareSource | null>(null);
-  readonly firmwareTab = signal<'ino' | 'readme'>('ino');
-
-  readonly readmeHtml = computed(() => {
-    const fw = this.firmware();
-    return fw ? renderMarkdown(fw.readme) : '';
-  });
 
   readonly selectedDevice = computed(
     () => this.devices().find((d) => d.id === this.selectedDeviceId()) ?? null,
@@ -271,7 +261,7 @@ export class EnvironmentEditorComponent implements OnInit, AfterViewInit, OnDest
       },
       error: (err) => {
         this.lightCommandPending.set(false);
-        this.toast.error(apiErrorMessage(err, 'خطا در ارسال دستور به چراغ'));
+        this.toast.error(apiErrorMessage(err, 'خطا در ارسال دستور به رله MK601'));
       },
     });
   }
@@ -358,7 +348,7 @@ export class EnvironmentEditorComponent implements OnInit, AfterViewInit, OnDest
       }
 
       if (!this.isLightControllerPair(sourceId, deviceId)) {
-        this.toast.error('اتصال فقط بین یک چراغ و یک کنترلر ممکن است');
+        this.toast.error('اتصال فقط بین یک رله MK601 و یک کنترلر ممکن است');
         this.linkSourceId.set(null);
         this.render();
         return;
@@ -531,20 +521,15 @@ export class EnvironmentEditorComponent implements OnInit, AfterViewInit, OnDest
       },
       error: (err) => {
         this.wiringLoading.set(false);
-        this.wiringError.set(apiErrorMessage(err, 'خطا در دریافت نقشه سیم‌کشی'));
+        this.wiringError.set(apiErrorMessage(err, 'خطا در دریافت تنظیمات رله‌ها'));
       },
     });
   }
 
-  setControllerPin(pin: number): void {
-    this.wiring.update((wiring) => wiring && { ...wiring, controllerButtonPin: pin });
-    this.wiringDirty.set(true);
-  }
-
-  setCircuitPin(linkId: number, field: 'outputPin' | 'buttonPin', pin: number): void {
-    this.wiring.update((wiring) => wiring && {
-      ...wiring,
-      circuits: wiring.circuits.map((c) => c.linkId === linkId ? { ...c, [field]: pin } : c),
+  setRelay(linkId: number, field: 'ip' | 'localKey', value: string): void {
+    this.wiring.update(w => w && {
+      ...w,
+      circuits: w.circuits.map(c => c.linkId === linkId ? { ...c, [field]: value } : c),
     });
     this.wiringDirty.set(true);
   }
@@ -554,10 +539,22 @@ export class EnvironmentEditorComponent implements OnInit, AfterViewInit, OnDest
     if (!draft || this.wiringSaving()) {
       return;
     }
+    const addresses = new Set<string>();
+    for (const circuit of draft.circuits) {
+      if (!circuit.keySet && !circuit.ip && !circuit.localKey) continue;
+      if ((!circuit.keySet || circuit.localKey) && !/^[!-~]{16}$/.test(circuit.localKey ?? '')) {
+        this.toast.error(`کلید محلی ${circuit.name} باید ۱۶ کاراکتر انگلیسی بدون فاصله باشد`);
+        return;
+      }
+      if (!circuit.ip || addresses.has(circuit.ip)) {
+        this.toast.error(`برای ${circuit.name} یک آدرس IP محلی غیرتکراری وارد کنید`);
+        return;
+      }
+      addresses.add(circuit.ip);
+    }
     this.wiringSaving.set(true);
     this.devicesService.updateWiring(draft.deviceId, {
-      controllerButtonPin: draft.controllerButtonPin,
-      circuits: draft.circuits.map(({ linkId, outputPin, buttonPin }) => ({ linkId, outputPin, buttonPin })),
+      circuits: draft.circuits.map(({ linkId, ip, localKey }) => ({ linkId, ip, localKey })),
     }).subscribe({
       next: (wiring) => {
         this.wiringSaving.set(false);
@@ -565,11 +562,11 @@ export class EnvironmentEditorComponent implements OnInit, AfterViewInit, OnDest
           this.wiring.set(wiring);
           this.wiringDirty.set(false);
         }
-        this.toast.success('تنظیمات GPIO ذخیره شد');
+        this.toast.success('تنظیمات رله‌ها ذخیره شد');
       },
       error: (err) => {
         this.wiringSaving.set(false);
-        this.toast.error(apiErrorMessage(err, 'خطا در ذخیره تنظیمات GPIO'));
+        this.toast.error(apiErrorMessage(err, 'خطا در ذخیره تنظیمات رله‌ها'));
       },
     });
   }
@@ -596,67 +593,6 @@ export class EnvironmentEditorComponent implements OnInit, AfterViewInit, OnDest
         );
       },
     });
-  }
-
-  loadFirmwareSource(): void {
-    if (this.sourceLoading()) {
-      return;
-    }
-
-    this.sourceLoading.set(true);
-    this.devicesService.getFirmwareSource().subscribe({
-      next: (src) => {
-        this.sourceLoading.set(false);
-        this.firmwareTab.set('ino');
-        this.firmware.set(src);
-      },
-      error: (err) => {
-        this.sourceLoading.set(false);
-        this.toast.error(apiErrorMessage(err, 'خطا در دریافت سورس کد کنترلر'));
-      },
-    });
-  }
-
-  closeFirmware(): void {
-    this.firmware.set(null);
-  }
-
-  private firmwareFile(): { name: string; content: string } | null {
-    const fw = this.firmware();
-    if (!fw) {
-      return null;
-    }
-    return this.firmwareTab() === 'ino'
-      ? { name: 'controller.ino', content: fw.ino }
-      : { name: 'README.md', content: fw.readme };
-  }
-
-  downloadFirmwareFile(): void {
-    const file = this.firmwareFile();
-    if (!file) {
-      return;
-    }
-
-    const url = URL.createObjectURL(new Blob([file.content], { type: 'text/plain;charset=utf-8' }));
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = file.name;
-    anchor.click();
-    URL.revokeObjectURL(url);
-  }
-
-  async copyFirmwareFile(): Promise<void> {
-    const file = this.firmwareFile();
-    if (!file) {
-      return;
-    }
-
-    try {
-      await navigator.clipboard.writeText(file.content);
-      this.toast.success(`${file.name} کپی شد`);
-    } catch {
-      this.toast.error('کپی در کلیپ‌بورد ممکن نشد');
-    }
   }
 
   back(): void {

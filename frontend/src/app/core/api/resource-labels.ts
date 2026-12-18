@@ -16,7 +16,7 @@ export const RESOURCE_LABELS: Record<string, string> = {
   'user-roles.assign': 'تخصیص نقش به کاربر',
   'role-resources.view': 'مشاهده دسترسی‌های نقش',
   'role-resources.assign': 'تخصیص دسترسی به نقش',
-  'environments.manage': 'مدیریت محیط‌ها (ایجاد/ویرایش محیط، دستگاه‌ها، اتصالات و فرمان چراغ‌ها)',
+  'environments.manage': 'مدیریت محیط‌ها (ایجاد/ویرایش محیط، دستگاه‌ها، اتصالات و فرمان رله‌های MK601)',
 };
 
 /** Persian labels for the group prefix of a resource key (e.g. "users" in "users.create"). */

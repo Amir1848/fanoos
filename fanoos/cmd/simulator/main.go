@@ -2,8 +2,8 @@
 // It speaks the same MQTT topic/payload contract as /firmware/controller
 // (see docs/architucture.md §8), so backend MQTT integration can be built
 // and tested without physical hardware. It always plays the role of one
-// ESP32 controller board: reporting its own press events, plus driving
-// every light circuit wired to it by applying `cmd` messages from the
+// ESP32 controller board: reporting availability and driving
+// every configured relay by applying `cmd` messages from the
 // backend and reporting each circuit's resulting state.
 //
 // Like the real generic firmware (never the old database-reading behavior),
@@ -33,26 +33,22 @@ import (
 )
 
 type circuitConfig struct {
-	GUID       string `json:"guid"`
-	Name       string `json:"name"`
-	OutputPin  int    `json:"outputPin"`
-	ButtonPin  int    `json:"buttonPin"`
-	ActiveHigh bool   `json:"activeHigh"`
+	KeySet bool   `json:"keySet"`
+	GUID   string `json:"guid"`
+	Name   string `json:"name"`
 }
 
 // controllerConfig mirrors the GET /api/device/config response.
 type controllerConfig struct {
-	EnvironmentID       int64           `json:"environmentId"`
-	ControllerGUID      string          `json:"controllerGuid"`
-	Circuits            []circuitConfig `json:"circuits"`
-	ControllerButtonPin int             `json:"controllerButtonPin"`
+	EnvironmentID  int64           `json:"environmentId"`
+	ControllerGUID string          `json:"controllerGuid"`
+	Circuits       []circuitConfig `json:"circuits"`
 }
 
 type controllerState struct {
-	Type    string `json:"type"`
-	Pressed bool   `json:"pressed"`
-	Online  bool   `json:"online"`
-	Ts      int64  `json:"ts"`
+	Type   string `json:"type"`
+	Online bool   `json:"online"`
+	Ts     int64  `json:"ts"`
 }
 
 type lightState struct {
@@ -73,8 +69,6 @@ type lightCmd struct {
 type circuit struct {
 	name       string
 	guid       uuid.UUID
-	outputPin  int
-	buttonPin  int
 	cmdTopic   string
 	stateTopic string
 
@@ -106,6 +100,9 @@ func main() {
 	envID := cfg.EnvironmentID
 	circuits := make([]*circuit, 0, len(cfg.Circuits))
 	for _, cc := range cfg.Circuits {
+		if !cc.KeySet {
+			continue
+		}
 		g, err := uuid.Parse(cc.GUID)
 		if err != nil {
 			log.Fatalf("circuit %q has invalid GUID %q: %v", cc.Name, cc.GUID, err)
@@ -113,8 +110,6 @@ func main() {
 		circuits = append(circuits, &circuit{
 			name:       cc.Name,
 			guid:       g,
-			outputPin:  cc.OutputPin,
-			buttonPin:  cc.ButtonPin,
 			cmdTopic:   fmt.Sprintf("home/%d/device/%s/cmd", envID, g),
 			stateTopic: fmt.Sprintf("home/%d/device/%s/state", envID, g),
 		})
@@ -122,7 +117,7 @@ func main() {
 
 	log.Printf("controller %s, env=%d, %d circuit(s):", controllerGUID, envID, len(circuits))
 	for _, c := range circuits {
-		log.Printf("  - %s (%s) out=GPIO%d btn=GPIO%d", c.name, c.guid, c.outputPin, c.buttonPin)
+		log.Printf("  - %s (%s)", c.name, c.guid)
 	}
 
 	controllerClient, controllerStateTopic := connectController(*broker, envID, controllerGUID)
@@ -135,8 +130,8 @@ func main() {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 
-	log.Println(`type "press" to simulate the controller's button, or "<circuit-name> on|off" to toggle a circuit (Ctrl+C to quit)`)
-	go readCommands(controllerClient, controllerStateTopic, byName)
+	log.Println(`type "<circuit-name> on|off" to toggle a circuit (Ctrl+C to quit)`)
+	go readCommands(byName)
 
 	<-sigCh
 	log.Println("shutting down")
@@ -161,7 +156,11 @@ func fetchConfig(backend, chip string) (*controllerConfig, error) {
 	q.Set("chip", chip)
 	u.RawQuery = q.Encode()
 
-	resp, err := http.Get(u.String())
+	req, err := http.NewRequest(http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +183,7 @@ func fetchConfig(backend, chip string) (*controllerConfig, error) {
 }
 
 // connectController opens the controller's own MQTT connection and
-// publishes its initial (unpressed) state. Controllers don't accept a cmd
+// publishes its online state. Controllers don't accept a cmd
 // (see docs/architucture.md §8), so there's nothing to subscribe to.
 func connectController(broker string, envID int64, guid uuid.UUID) (mqtt.Client, string) {
 	stateTopic := fmt.Sprintf("home/%d/device/%s/state", envID, guid)
@@ -203,12 +202,12 @@ func connectController(broker string, envID int64, guid uuid.UUID) (mqtt.Client,
 	}
 	log.Printf("controller: state topic: %s", stateTopic)
 
-	publishControllerState(client, stateTopic, false)
+	publishControllerState(client, stateTopic)
 	return client, stateTopic
 }
 
-func publishControllerState(client mqtt.Client, stateTopic string, pressed bool) {
-	payload, _ := json.Marshal(controllerState{Type: "controller", Pressed: pressed, Online: true, Ts: nowUnix()})
+func publishControllerState(client mqtt.Client, stateTopic string) {
+	payload, _ := json.Marshal(controllerState{Type: "controller", Online: true, Ts: nowUnix()})
 	publishRetained(client, stateTopic, payload)
 }
 
@@ -234,6 +233,9 @@ func connectCircuit(broker string, c *circuit) {
 	c.publish()
 
 	token := c.client.Subscribe(c.cmdTopic, 1, func(_ mqtt.Client, msg mqtt.Message) {
+		if msg.Retained() {
+			return
+		}
 		var cmd lightCmd
 		if err := json.Unmarshal(msg.Payload(), &cmd); err != nil {
 			log.Printf("%s: ignoring malformed cmd on %s: %v", c.name, msg.Topic(), err)
@@ -263,19 +265,11 @@ func (c *circuit) publish() {
 }
 
 // readCommands lets the operator drive the simulated hardware by hand from
-// stdin: "press" for the controller's own button, or "<circuit-name>
-// on|off" to simulate a manual/physical toggle at that circuit.
-func readCommands(controllerClient mqtt.Client, controllerStateTopic string, byName map[string]*circuit) {
+// stdin accepts "<circuit-name> on|off".
+func readCommands(byName map[string]*circuit) {
 	scanner := bufio.NewScanner(os.Stdin)
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
-
-		if len(fields) == 1 && fields[0] == "press" {
-			publishControllerState(controllerClient, controllerStateTopic, true)
-			time.Sleep(150 * time.Millisecond)
-			publishControllerState(controllerClient, controllerStateTopic, false)
-			continue
-		}
 
 		if len(fields) >= 2 {
 			name := strings.Join(fields[:len(fields)-1], " ")
@@ -295,7 +289,7 @@ func readCommands(controllerClient mqtt.Client, controllerStateTopic string, byN
 			}
 		}
 
-		log.Println(`commands: "press", or "<circuit-name> on|off"`)
+		log.Println(`commands: "<circuit-name> on|off"`)
 	}
 	if err := scanner.Err(); err != nil {
 		log.Printf("stdin scan error: %v", err)

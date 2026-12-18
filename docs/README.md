@@ -47,9 +47,9 @@ Each home contains one or more low-cost controllers (ESP32 or similar).
 
 Responsibilities include:
 
-* Reading physical switch states
-* Controlling relays
-* Fetching its configuration from the server over HTTP once at provisioning (then cached locally)
+* Reading MK601 relay states over Tuya LAN 3.5
+* Controlling MK601 relays via DPS 1
+* Fetching its configuration from the server over HTTP at each boot using its chip ID
 * Communicating with the server using MQTT at runtime
 * Continuing local operation even if the server becomes unavailable
 
@@ -61,13 +61,13 @@ The controller should always prioritize safety and manual operation.
 
 Protocols:
 
-* HTTP — one-time config fetch at provisioning (the board asks the server for its own configuration by its registered chip ID)
+* HTTP — config fetch at boot
 * MQTT — all runtime communication (commands and state)
 
 Communication model:
 
 ```
-ESP32 <--- HTTP (config, once) ---> Go Server
+ESP32 <--- HTTP (config, at boot) ---> Go Server
 ESP32 <------ MQTT (runtime) ------> Go Server
 ```
 
@@ -120,7 +120,7 @@ When generating code or suggesting architectural improvements, always assume the
 * Existing home wiring must remain unchanged.
 * Physical switches always have priority over remote commands.
 * The ESP32 hardware has limited RAM and CPU resources.
-* MQTT is the primary runtime communication protocol; the only direct HTTP call a device makes is the one-time config fetch at provisioning.
+* MQTT is the primary runtime communication protocol; the only direct HTTP call a device makes is the configuration fetch at boot.
 * The Go server is responsible for orchestration, authentication, and automation logic.
 * Network failures are expected and must be handled gracefully.
 * Devices should continue operating locally during network outages.

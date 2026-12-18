@@ -98,34 +98,22 @@ export interface DeviceLinkSave {
   linkType: number;
 }
 
-/** The generic controller sketch + README, served by the public GET /api/firmware/source. */
-export interface ControllerFirmwareSource {
-  ino: string;
-  readme: string;
-}
-
-/** Pin table for one controller board, served by GET /api/devices/:id/wiring. */
 export interface WiringCircuit {
   linkId: number;
-  index: number;
   guid: string;
   name: string;
-  outputPin: number;
-  buttonPin: number;
-  activeHigh: boolean;
+  ip: string;
+  keySet: boolean;
+  localKey?: string;
 }
 
 export interface ControllerWiring {
   deviceId: number;
-  name: string;
-  controllerButtonPin: number;
   circuits: WiringCircuit[];
-  allowedPins: number[];
 }
 
 export interface ControllerWiringUpdate {
-  controllerButtonPin: number;
-  circuits: Pick<WiringCircuit, 'linkId' | 'outputPin' | 'buttonPin'>[];
+  circuits: Pick<WiringCircuit, 'linkId' | 'ip' | 'localKey'>[];
 }
 
 export type ChatRole = 'user' | 'assistant' | 'system';

@@ -1,0 +1,31 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Fanoos: make drop-db",
+      "type": "process",
+      "command": "make",
+      "args": [
+        "drop-db"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}/fanoos"
+      },
+      "problemMatcher": [],
+      "detail": "Permanently delete the fanoos database and all data."
+    },
+    {
+      "label": "Fanoos: make reset-db",
+      "type": "process",
+      "command": "make",
+      "args": [
+        "reset-db"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}/fanoos"
+      },
+      "problemMatcher": [],
+      "detail": "Delete all data, recreate fanoos and apply all migrations."
+    }
+  ]
+}

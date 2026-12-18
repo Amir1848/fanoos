@@ -7,23 +7,19 @@ import (
 	"github.com/amir1848/fanoos/internal/app/deviceconfig"
 	"github.com/amir1848/fanoos/internal/app/devicelink"
 	"github.com/amir1848/fanoos/internal/app/environment"
-	"github.com/amir1848/fanoos/internal/app/firmware"
 	"github.com/amir1848/fanoos/internal/app/patoken"
 	"github.com/amir1848/fanoos/internal/app/role"
 	"github.com/amir1848/fanoos/internal/app/roleresource"
-	"github.com/amir1848/fanoos/internal/app/users"
 	"github.com/amir1848/fanoos/internal/app/userrole"
+	"github.com/amir1848/fanoos/internal/app/users"
 	"github.com/gin-gonic/gin"
 )
 
 func RegisterRoutes(r *gin.RouterGroup) {
 	auth.RegisterRoutes(r)
 
-	// Device-facing endpoints — public on purpose (no user session; boards
-	// authenticate by their registered chip ID, and the generic sketch has
-	// no secrets).
+	// Config uses the registered chip ID for LAN testing.
 	deviceconfig.RegisterPublicRoutes(r)
-	firmware.RegisterPublicRoutes(r)
 
 	protected := r.Group("")
 	protected.Use(auth.AuthMiddleware())

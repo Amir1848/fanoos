@@ -1,106 +1,51 @@
-# ESP32 Controller Firmware — generic build
+# ESP32 Controller Firmware
 
-One firmware for every controller board. There is no per-device code and no
-generated sketch anymore: the board fetches its configuration (environment
-ID, controller GUID, light circuits, GPIO pins) from the backend at boot and
-caches it in flash (NVS). Implements the MQTT contract documented in
-[`docs/architucture.md`](../../docs/architucture.md) §8 — the backend talks to real
-hardware exactly as it talks to `cmd/simulator`.
+The classic ESP32 bridges Fanoos to MK601 relays over Tuya LAN 3.5 (DPS 1).
+Use a trusted private network. HTTP carries relay keys unencrypted,
+and the development MQTT broker permits anonymous access. Keep the firmware
+binary and main/settings.h private.
 
-Provisioning design: [`docs/architucture.md`](../../docs/architucture.md) §7.
+## Setup
 
-## How a board gets configured (first boot)
+1. Use a fresh PostgreSQL schema with the revised migration 000023. Start
+   Fanoos on port 3000 and Mosquitto on 1883. Both must be reachable from
+   the board. Put the board and relays on the same LAN. Reserve relay IPs.
+2. In firmware/controller copy main/settings.example.h to main/settings.h.
+   Set Wi-Fi, SERVER_HOST (host only, e.g. 10.42.0.1 for a laptop hotspot)
+   and register the MAC printed at startup.
+3. The application uses native ESP-IDF 5.4.2 C APIs. From firmware/controller
+   run `source ~/esp/esp-idf/export.sh`, then `idf.py build`. Run
+   `idf.py -p /dev/ttyUSB0 flash monitor` to flash and view serial logs.
+   Exit the monitor with Ctrl+]. Run `tests/run.sh` for host protocol tests.
+4. Copy the printed Wi-Fi MAC into the ESP32
+   controller in the environment editor. The board retries until registered.
+5. Link each MK601 to the controller. Select the controller and enter
+   each relay's private IPv4 address and 16-byte local
+   key. Save. Empty password fields keep existing credentials. Leave both
+   fields empty for a new relay to skip it. Restart after changing assignments.
+6. Verify the configured relay count and ON/OFF readbacks in the monitor.
+   Toggle a safe load in Fanoos, then use its physical switch and check
+   that the app follows. A failed read reports offline and preserves last state.
 
-1. Open `controller.ino`, edit the **USER CONFIGURATION** block (WiFi SSID +
-   password, MQTT broker host/port, backend URL), and flash it — this is the
-   only edit ever needed.
-2. Open the serial monitor at 115200. With no stored config the board enters
-   **claim mode**: it prints its own MAC ("chip id") and polls `GET /api/device/config` every 10 s.
-3. Register that MAC on a controller device in the Fanoos UI (environment
-   editor → controller details → chip id), or via
-   `POST /api/devices/update` with `chipId` set.
-4. Within one poll the board fetches its config, saves it to NVS, and
-   reboots into normal operation.
+Configuration is fetched at boot and kept in RAM. The server supplies the
+clock. The HTTP response limit is 16 KiB. Polling is sequential, approximately
+every five seconds per relay, so unreachable devices can delay other reads.
+MQTT reconnects resubscribe and refresh actual states. Commands are never
+replayed from retained messages.
 
-## Factory reset
+## Tuya implementation
 
-Hold the button on the controller's currently stored GPIO (GPIO 4 by default)
-while powering the board for about 5 seconds. The board clears its stored config
-and re-enters claim mode. Releasing earlier keeps the config. If you have
-changed that button's GPIO in the editor, use the previously wired GPIO to reset,
-then move the button to the new GPIO.
+[lynk_tuya.c](main/lynk_tuya.c) ports the Tuya 3.5 subset of
+[LynkTuyaLocal](https://github.com/F1chter/LynkTuyaLocal/tree/43d18dae0499e11a5b4d664ead58f8ffc4187ad7)
+from the [blink project's header](../../mk601-blink/main/lynk/LynkTuya.h).
+The MIT license is in main/LICENSE.LynkTuyaLocal. No Arduino runtime is required.
 
-## Hardware
+The port follows handshake commands 3, 4 and 5, then starts session frames at
+sequence 3. As in the blink test, a DPS 1 write waits for command 13's ACK
+and queries command 16 on the same connection after 1.5 seconds. An intervening
+push cannot confirm the write. Only the readback becomes MQTT state.
 
-- ESP32-WROOM-32 DevKit with the GPIOs shown in the wiring editor.
-- One momentary pushbutton for the controller (pin comes from the config;
-  default GPIO 4, INPUT\_PULLUP, active LOW).
-- Per light circuit (pins come from the controller's wiring configuration):
-  - One push-to-toggle button — optional, leave unwired if unused.
-  - One light output.
-
-Select the controller in the environment editor and use the Wiring panel to
-set and save its GPIOs. The default pin plan is:
-
-| Circuit | Output GPIO | Button GPIO | Notes                          |
-| ------- | ----------- | ----------- | ------------------------------ |
-| 1       | 2           | 5           | Output = built-in LED (test with no wiring) |
-| 2       | 25          | 26          |                                |
-| 3       | 27          | 14          |                                |
-| 4       | 13          | 23          |                                |
-| 5       | 22          | 21          |                                |
-| 6       | 19          | 18          |                                |
-| 7       | 17          | 16          |                                |
-| 8       | 33          | 32          | Max 8 circuits per board       |
-
-Default controller button: GPIO 4. Buttons idle HIGH (internal pull-up); a press
-pulls them LOW.
-
-Each circuit carries its own polarity in `activeHigh`: `true` for LEDs
-(HIGH = on), `false` for active-LOW relay modules (LOW = on). Circuit 1 on
-the built-in LED is active-HIGH.
-
-## Configuration (USER CONFIGURATION block)
-
-```cpp
-static const char* WIFI_SSID     = "YOUR_WIFI_SSID";
-static const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
-static const char* MQTT_BROKER_HOST = "192.168.1.10";  // broker's LAN IP
-static const uint16_t MQTT_BROKER_PORT = 1883;
-static const char* BACKEND_URL = "http://192.168.1.10:3000";
-```
-
-Use the **LAN IP of the machine running Mosquitto and the backend** (`docker
-compose up`), not `localhost` — that would resolve to the ESP32 itself.
-
-## Flash
-
-1. Install [Arduino IDE](https://www.arduino.cc/en/software) or use
-   `arduino-cli`.
-2. Add ESP32 board support (Boards Manager → search "esp32").
-3. Install via Library Manager: **PubSubClient** (Nick O'Leary) and
-   **ArduinoJson** (Benoit Blanchon, 7.x).
-4. Open `controller.ino`, select your ESP32 board + port, upload.
-
-## Behavior
-
-- On boot: loads config from NVS. If absent → claim mode (see above).
-- Connects WiFi, then MQTT with a Last Will of `{"online":false}` on the
-  controller's state topic. Once connected, publishes `online:true` for the
-  controller and every light (retained), and subscribes to each light's
-  `cmd` topic.
-- Controller button press → emits the momentary `pressed:true` →
-  `pressed:false` transition (150 ms pulse, same as `cmd/simulator`).
-- Light toggle button → flips the light locally and publishes the new
-  state. Local action always wins and works even with the network down
-  (per project principle: manual control has priority). The cached NVS
-  config means the board also keeps running offline.
-- Light `cmd` `{"on":bool}` from the backend → drives the light and
-  publishes the resulting state.
-- After saving GPIO changes for a provisioned board, use factory reset to reload the wiring configuration.
-
-## Time source
-
-`ts` in payloads uses NTP (`pool.ntp.org`) with a fallback to
-seconds-since-boot if NTP hasn't synced. The backend treats `ts` as a freshness
-hint, not a validated value, so either is acceptable.
+The port uses random challenges and per-frame IVs, checks GCM authentication
+and the challenge proof, and parses Boolean DPS values with cJSON. Host tests
+use a socket pair and a Python peer (cryptography) with synthetic keys. They
+do not contact a relay. Verify on a safe test load before relying on the board.

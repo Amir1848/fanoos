@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/amir1848/fanoos/internal/app/device"
-	"github.com/amir1848/fanoos/internal/app/deviceconfig"
 	"github.com/amir1848/fanoos/utils/dbutils"
 	"gorm.io/gorm"
 )
@@ -14,16 +13,14 @@ func CreateDeviceLink(ctx context.Context, dto *DeviceLinkSaveDTO) (int64, error
 	var linkID int64
 
 	err := dbutils.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var sourceType, targetType int
-		if err := tx.Table("devices").Select("device_type").Where("id = ?", dto.SourceDeviceID).Scan(&sourceType).Error; err != nil {
+		var pair struct{ SourceType, TargetType int }
+		if err := tx.Raw(`SELECT a.device_type AS source_type,b.device_type AS target_type
+ FROM devices a JOIN devices b ON a.environment_id=b.environment_id
+ WHERE a.id=? AND b.id=? FOR UPDATE OF a,b`, dto.SourceDeviceID, dto.TargetDeviceID).Scan(&pair).Error; err != nil {
 			return err
 		}
-		if err := tx.Table("devices").Select("device_type").Where("id = ?", dto.TargetDeviceID).Scan(&targetType).Error; err != nil {
-			return err
-		}
-
-		if !isLightControllerPair(sourceType, targetType) {
-			return fmt.Errorf("a link must connect a light and a controller")
+		if !isLightControllerPair(pair.SourceType, pair.TargetType) {
+			return fmt.Errorf("a link must connect a relay and controller in the same environment")
 		}
 
 		linkType := dto.LinkType
@@ -40,18 +37,9 @@ func CreateDeviceLink(ctx context.Context, dto *DeviceLinkSaveDTO) (int64, error
 			LinkType:       linkType,
 		}
 
-		if linkType == LinkTypeToggle {
-			controllerID := dto.SourceDeviceID
-			if sourceType != device.TypeController {
-				controllerID = dto.TargetDeviceID
-			}
-			output, button, err := deviceconfig.AllocateCircuitPins(tx, controllerID)
-			if err != nil {
-				return err
-			}
-			link.OutputPin, link.ButtonPin = &output, &button
+		if pair.SourceType != device.TypeController {
+			link.SourceDeviceID, link.TargetDeviceID = link.TargetDeviceID, link.SourceDeviceID
 		}
-
 		if err := tx.Create(&link).Error; err != nil {
 			return err
 		}

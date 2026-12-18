@@ -9,8 +9,8 @@ export interface DeviceTypeOption {
 }
 
 export const DEVICE_TYPES: DeviceTypeOption[] = [
-  { code: DeviceType.Light, label: 'چراغ' },
-  { code: DeviceType.Controller, label: 'کنترلر' },
+  { code: DeviceType.Light, label: 'رله MK601' },
+  { code: DeviceType.Controller, label: 'کنترلر ESP32' },
 ];
 
 export function deviceTypeLabel(code: number): string {

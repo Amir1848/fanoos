@@ -2,72 +2,45 @@ package deviceconfig
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 )
 
-// TestPinsForCircuit checks the deterministic pin plan: every circuit gets a
-// distinct pair, and circuit 1 rides the built-in LED (GPIO 2) so a bare
-// board is testable with no wiring.
-func TestPinsForCircuit(t *testing.T) {
-	seen := map[int]bool{}
-	for i := 0; i < MaxCircuits; i++ {
-		out, btn := PinsForCircuit(i)
-		if out == btn {
-			t.Errorf("circuit %d: output pin %d equals button pin", i, out)
+func TestRelaySettings(t *testing.T) {
+	w := WiringDTO{Circuits: []Circuit{{LinkID: 4, KeySet: true}}}
+	for _, tc := range []struct {
+		ip, key string
+		id      int64
+		ok      bool
+	}{
+		{"10.42.0.215", "", 4, true}, {"10.42.0.215", "0123456789abcdef", 4, true},
+		{"10.42.0.215", "short", 4, false}, {"127.0.0.1", "", 4, false}, {"10.42.0.215", "", 7, false},
+	} {
+		if (validate(&w, WiringUpdate{Circuits: []Circuit{{LinkID: tc.id, IP: tc.ip, LocalKey: tc.key}}}) == nil) != tc.ok {
+			t.Fatal(tc)
 		}
-		if seen[out] || seen[btn] {
-			t.Errorf("circuit %d: pin reuse (out=%d btn=%d)", i, out, btn)
-		}
-		seen[out] = true
-		seen[btn] = true
 	}
-
-	out, btn := PinsForCircuit(0)
-	if out != 2 {
-		t.Errorf("circuit 1 output pin = %d, want 2 (built-in LED)", out)
+	b, _ := json.Marshal(w)
+	if strings.Contains(string(b), "localKey") {
+		t.Fatal("installer response exposes key")
 	}
-	if btn != 5 {
-		t.Errorf("circuit 1 button pin = %d, want 5", btn)
-	}
-	if ControllerButtonPin == 4 && seen[4] {
-		t.Errorf("controller button pin %d reused by a circuit", ControllerButtonPin)
+	w.Circuits[0].KeySet = false
+	if validate(&w, WiringUpdate{Circuits: []Circuit{{LinkID: 4, IP: "10.42.0.215"}}}) == nil {
+		t.Fatal("missing initial key")
 	}
 }
-
-// TestConfigJSONShape pins the wire format the generic firmware parses.
-func TestConfigJSONShape(t *testing.T) {
-	cfg := ControllerConfigDTO{
-		EnvironmentID:       4,
-		ControllerGUID:      "e1095eea-0c1f-4b4f-8ed5-82b9cd464764",
-		ControllerButtonPin: ControllerButtonPin,
-		Circuits: []CircuitDTO{
-			{GUID: "2728e8e8-9ab4-4bcc-9480-8b273b87e613", Name: "چراغ 1", OutputPin: 2, ButtonPin: 5, ActiveHigh: true},
-		},
-	}
-
-	b, err := json.Marshal(cfg)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-
-	var raw map[string]any
-	if err := json.Unmarshal(b, &raw); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	for _, key := range []string{"environmentId", "controllerGuid", "circuits", "controllerButtonPin"} {
-		if _, ok := raw[key]; !ok {
-			t.Errorf("config JSON missing key %q", key)
-		}
-	}
-
-	circuits, ok := raw["circuits"].([]any)
-	if !ok || len(circuits) != 1 {
-		t.Fatalf("circuits missing or wrong length: %v", raw["circuits"])
-	}
-	c0, _ := circuits[0].(map[string]any)
-	for _, key := range []string{"guid", "name", "outputPin", "buttonPin", "activeHigh"} {
-		if _, ok := c0[key]; !ok {
-			t.Errorf("circuit JSON missing key %q", key)
+func TestInvalidChip(t *testing.T) {
+	r := gin.New()
+	RegisterPublicRoutes(r.Group("/api"))
+	for chip, status := range map[string]int{"": http.StatusBadRequest, "invalid": http.StatusNotFound} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/device/config?chip="+chip, nil))
+		if w.Code != status {
+			t.Fatalf("chip %q: got %d", chip, w.Code)
 		}
 	}
 }

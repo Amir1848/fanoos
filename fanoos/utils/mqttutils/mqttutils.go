@@ -95,15 +95,14 @@ func LightStateTopic(environmentID int64, deviceGUID uuid.UUID) string {
 	return fmt.Sprintf("home/%d/device/%s/state", environmentID, deviceGUID)
 }
 
-// Publish sends a retained, QoS 1 message, matching the contract every
-// device on the broker expects (see docs/architucture.md §8).
+// Publish sends a QoS 1 command without replaying it on reconnect.
 func Publish(topic string, payload []byte) error {
 	c := GetClient()
 	if c == nil || !c.IsConnectionOpen() {
 		return fmt.Errorf("mqtt: not connected to broker")
 	}
 
-	token := c.Publish(topic, 1, true, payload)
+	token := c.Publish(topic, 1, false, payload)
 	token.Wait()
 	return token.Error()
 }
