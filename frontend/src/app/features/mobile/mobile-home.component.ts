@@ -1,10 +1,10 @@
 import { Component, DestroyRef, inject, signal, computed } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { forkJoin, of, switchMap, timer } from 'rxjs';
+import { Observable, forkJoin, of, exhaustMap, catchError, timer, tap } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { EnvironmentListItem } from '../../core/api/models';
 import { EnvironmentsService } from '../../core/api/environments.service';
-import { DevicesService } from '../../core/api/devices.service';
+import { DevicesService, DEVICE_STATE_POLL_MS } from '../../core/api/devices.service';
 
 interface CircuitVm {
   id: number;
@@ -21,7 +21,6 @@ interface SensorVm {
 }
 
 const ENV_KEY = 'fanoos.mobile.env';
-const POLL_MS = 3000;
 
 @Component({
   selector: 'app-mobile-home',
@@ -47,9 +46,9 @@ export class MobileHomeComponent {
   constructor() {
     this.loadAll();
 
-    timer(POLL_MS, POLL_MS)
+    timer(DEVICE_STATE_POLL_MS, DEVICE_STATE_POLL_MS)
       .pipe(
-        switchMap(() => (document.visibilityState === 'visible' ? this.pollStates() : of(null))),
+        exhaustMap(() => (document.visibilityState === 'visible' && !this.loading() ? this.pollStates() : of(null))),
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe();
@@ -148,16 +147,16 @@ export class MobileHomeComponent {
       });
   }
 
-  private pollStates() {
+  private pollStates(): Observable<unknown> {
     const lights = this.circuits();
     if (lights.length === 0) {
       this.loading.set(false);
       return of(null);
     }
 
-    const states$ = forkJoin(lights.map((c) => this.devicesService.getLightState(c.id)));
+    const states$ = forkJoin(lights.map((c) => this.devicesService.getLightState(c.id).pipe(catchError(() => of(null)))));
     return states$.pipe(
-      switchMap((states) => {
+      tap((states) => {
         lights.forEach((circuit, i) => {
           const state = states[i];
           if (state) {
@@ -165,9 +164,7 @@ export class MobileHomeComponent {
           }
         });
         this.loading.set(false);
-        return of(null);
       }),
-      switchMap(() => of(null)),
     );
   }
 

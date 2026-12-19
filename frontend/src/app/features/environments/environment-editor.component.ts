@@ -12,10 +12,10 @@ import {
   viewChild,
 } from '@angular/core';
 import { Router } from '@angular/router';
-import { Subscription, forkJoin, interval, startWith, switchMap } from 'rxjs';
+import { Subscription, forkJoin, interval, startWith, exhaustMap, catchError, EMPTY, filter } from 'rxjs';
 import Konva from 'konva';
 import { EnvironmentsService } from '../../core/api/environments.service';
-import { DevicesService } from '../../core/api/devices.service';
+import { DevicesService, DEVICE_STATE_POLL_MS } from '../../core/api/devices.service';
 import { DeviceLinksService } from '../../core/api/device-links.service';
 import { apiErrorMessage } from '../../core/api/api-error';
 import { DeviceLinkListItem, DeviceListItem, EnvironmentListItem, LightState, ControllerState, ControllerWiring } from '../../core/api/models';
@@ -27,7 +27,6 @@ import { IconComponent } from '../../shared/icon/icon.component';
 const STAGE_WIDTH = 1400;
 const STAGE_HEIGHT = 800;
 const DEVICE_MARGIN = 120;
-const LIGHT_STATE_POLL_MS = 3000;
 
 interface DeviceVisual {
   fill: string;
@@ -201,18 +200,21 @@ export class EnvironmentEditorComponent implements OnInit, AfterViewInit, OnDest
 
   private startLightStatePoll(deviceId: number): void {
     this.lightStateLoading.set(true);
-    this.lightStatePoll = interval(LIGHT_STATE_POLL_MS)
+    this.lightStatePoll = interval(DEVICE_STATE_POLL_MS)
       .pipe(
         startWith(0),
-        switchMap(() => this.devicesService.getLightState(deviceId)),
+        filter(() => document.visibilityState === 'visible'),
+        exhaustMap(() => this.devicesService.getLightState(deviceId).pipe(
+          catchError(() => {
+            this.lightStateLoading.set(false);
+            return EMPTY;
+          }),
+        )),
       )
       .subscribe({
         next: (state) => {
           this.lightStateLoading.set(false);
           this.lightState.set(state);
-        },
-        error: () => {
-          this.lightStateLoading.set(false);
         },
       });
   }
@@ -225,18 +227,21 @@ export class EnvironmentEditorComponent implements OnInit, AfterViewInit, OnDest
 
   private startControllerStatePoll(deviceId: number): void {
     this.controllerStateLoading.set(true);
-    this.controllerStatePoll = interval(LIGHT_STATE_POLL_MS)
+    this.controllerStatePoll = interval(DEVICE_STATE_POLL_MS)
       .pipe(
         startWith(0),
-        switchMap(() => this.devicesService.getControllerState(deviceId)),
+        filter(() => document.visibilityState === 'visible'),
+        exhaustMap(() => this.devicesService.getControllerState(deviceId).pipe(
+          catchError(() => {
+            this.controllerStateLoading.set(false);
+            return EMPTY;
+          }),
+        )),
       )
       .subscribe({
         next: (state) => {
           this.controllerStateLoading.set(false);
           this.controllerState.set(state);
-        },
-        error: () => {
-          this.controllerStateLoading.set(false);
         },
       });
   }

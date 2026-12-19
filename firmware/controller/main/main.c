@@ -1,4 +1,6 @@
 #include <stdbool.h>
+#include <stdatomic.h>
+#include "esp_random.h"
 #include <stdio.h>
 #include <string.h>
 #include <sys/time.h>
@@ -9,6 +11,7 @@
 #include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_timer.h"
+#include "esp_system.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
@@ -22,18 +25,24 @@
 #define TAG "fanoos"
 #define WIFI_READY BIT0
 #define MQTT_READY BIT1
-#define REFRESH BIT2
+// Set in private settings.h only for relays that don't push physical changes.
+#ifndef RELAY_FALLBACK_MS
+#define RELAY_FALLBACK_MS 0
+#endif
 #define CONFIG_LIMIT 16384
 
 typedef struct {
     uint32_t ip;
     unsigned char key[16];
     char cmd[80], state[80];
-    int64_t last_poll;
+    QueueHandle_t commands;
+    atomic_bool ready;
+    int last_state;
+    bool force_report;
 } circuit_t;
 
 typedef struct {
-    int index;
+    unsigned epoch;
     bool on;
     int64_t received;
 } command_t;
@@ -45,7 +54,7 @@ typedef struct {
 } response_t;
 
 static EventGroupHandle_t events;
-static QueueHandle_t commands;
+static atomic_uint mqtt_epoch, wifi_epoch;
 static esp_mqtt_client_handle_t broker;
 static char board_topic[80];
 static circuit_t *circuits;
@@ -57,6 +66,7 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         xEventGroupSetBits(events, WIFI_READY);
     } else if (id == WIFI_EVENT_STA_START || id == WIFI_EVENT_STA_DISCONNECTED) {
         xEventGroupClearBits(events, WIFI_READY);
+        atomic_fetch_add(&wifi_epoch, 1);
         esp_wifi_connect();
     }
 }
@@ -159,11 +169,12 @@ static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     esp_mqtt_event_handle_t msg = data;
     if (id == MQTT_EVENT_DISCONNECTED) {
         xEventGroupClearBits(events, MQTT_READY);
-        xQueueReset(commands);
+        atomic_fetch_add(&mqtt_epoch, 1);
     } else if (id == MQTT_EVENT_CONNECTED) {
         for (int i = 0; i < count; ++i)
             esp_mqtt_client_subscribe(broker, circuits[i].cmd, 1);
-        xEventGroupSetBits(events, MQTT_READY | REFRESH);
+        atomic_fetch_add(&mqtt_epoch, 1);
+        xEventGroupSetBits(events, MQTT_READY);
     } else if (id == MQTT_EVENT_DATA && !msg->retain && msg->data_len > 0 &&
                msg->data_len == msg->total_data_len && msg->data_len < 128) {
         for (int i = 0; i < count; ++i) {
@@ -173,9 +184,9 @@ static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             memcpy(payload, msg->data, msg->data_len);
             cJSON *root = cJSON_ParseWithOpts(payload, NULL, true);
             cJSON *on = cJSON_GetObjectItemCaseSensitive(root, "on");
-            if (cJSON_IsBool(on)) {
-                command_t cmd = {i, cJSON_IsTrue(on), esp_timer_get_time()};
-                if (!xQueueSend(commands, &cmd, 0)) ESP_LOGW(TAG, "Command queue full");
+            if (cJSON_IsBool(on) && atomic_load(&circuits[i].ready)) {
+                command_t cmd = {atomic_load(&mqtt_epoch), cJSON_IsTrue(on), esp_timer_get_time()};
+                xQueueOverwrite(circuits[i].commands, &cmd); // latest desired state wins
             }
             cJSON_Delete(root);
             break;
@@ -183,33 +194,90 @@ static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
-static void report(const char *topic, bool online, int on)
+static bool report(const char *topic, bool online, int on)
 {
     char body[128];
     snprintf(body, sizeof(body), "{\"online\":%s,\"ts\":%lld%s}", online ? "true" : "false",
              (long long)time(NULL), on < 0 ? "" : (on ? ",\"on\":true" : ",\"on\":false"));
-    esp_mqtt_client_publish(broker, topic, body, 0, 1, 1);
+    return esp_mqtt_client_enqueue(broker, topic, body, 0, 1, 1, true) >= 0;
 }
 
-static void sync_relay(int index, int requested)
+static void observed(void *context, int on, bool push)
 {
-    circuit_t *c = &circuits[index];
-    int on = lynk_relay(c->ip, c->key, requested);
-    if (requested >= 0 && on >= 0 && on != requested)
-        ESP_LOGW(TAG, "Relay %d did not reach requested state", index + 1);
-    c->last_poll = esp_timer_get_time();
-    char ip[INET_ADDRSTRLEN];
-    inet_ntop(AF_INET, &c->ip, ip, sizeof(ip));
-    ESP_LOGI(TAG, "%s %s", ip, on < 0 ? "offline" : (on ? "ON" : "OFF"));
-    report(c->state, on >= 0, on);
+    circuit_t *c = context;
+    ESP_LOGI(TAG, "Relay %d %s %s", (int)(c - circuits) + 1,
+             push ? "PUSH 0x08" : "QUERY 0x10", on ? "ON" : "OFF");
+    if (c->last_state != on) c->force_report = true;
+    c->last_state = on;
+    if (c->force_report && (xEventGroupGetBits(events) & MQTT_READY))
+        c->force_report = !report(c->state, true, on);
+}
+
+// Each relay task owns its TCP socket. An unreachable relay cannot hold up
+// other sessions, MQTT callbacks or their heartbeat deadlines.
+static void relay_task(void *arg)
+{
+    circuit_t *c = arg;
+    int number = (int)(c - circuits) + 1;
+    unsigned backoff = 1000;
+    unsigned offline_epoch = 0;
+    for (;;) {
+        xEventGroupWaitBits(events, WIFI_READY, pdFALSE, pdTRUE, portMAX_DELAY);
+        unsigned wifi = atomic_load(&wifi_epoch);
+        unsigned epoch = atomic_load(&mqtt_epoch);
+        c->force_report = true;
+        LynkDevice *d = lynk_connect(c->ip, c->key, observed, c);
+        if (d) {
+            ESP_LOGI(TAG, "Relay %d connected, listening for pushes", number);
+            backoff = 1000;
+            offline_epoch = 0;
+            xQueueReset(c->commands);
+            atomic_store(&c->ready, true);
+        }
+#if RELAY_FALLBACK_MS > 0
+        int64_t last_query = esp_timer_get_time();
+#endif
+        while (d && wifi == atomic_load(&wifi_epoch) && lynk_service(d)) {
+            unsigned current = atomic_load(&mqtt_epoch);
+            if ((xEventGroupGetBits(events) & MQTT_READY) && !lynk_busy(d)) {
+                if (epoch != current) {
+                    epoch = current;
+                    c->force_report = true;
+                    if (!lynk_query(d)) break;
+                } else if (c->force_report) {
+                    c->force_report = !report(c->state, true, c->last_state);
+                }
+                command_t cmd;
+                if (xQueueReceive(c->commands, &cmd, 0) && cmd.epoch == epoch &&
+                    esp_timer_get_time() - cmd.received < 10000000) {
+                    if (!lynk_write(d, cmd.on)) break;
+                }
+            }
+#if RELAY_FALLBACK_MS > 0
+            if (!lynk_busy(d) && esp_timer_get_time() - last_query >= RELAY_FALLBACK_MS * 1000LL) {
+                if (!lynk_query(d)) break;
+                last_query = esp_timer_get_time();
+            }
+#endif
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+        atomic_store(&c->ready, false);
+        lynk_close(d);
+        unsigned current = atomic_load(&mqtt_epoch);
+        if ((xEventGroupGetBits(events) & MQTT_READY) && offline_epoch != current &&
+            report(c->state, false, -1)) offline_epoch = current;
+        unsigned delay_ms = backoff + esp_random() % 500;
+        ESP_LOGW(TAG, "Relay %d offline, retry in %u ms", number, delay_ms);
+        vTaskDelay(pdMS_TO_TICKS(delay_ms));
+        if (backoff < 16000) backoff *= 2;
+    }
 }
 
 void app_main(void)
 {
     ESP_LOGI(TAG, "fanoos controller starting");
     events = xEventGroupCreate();
-    commands = xQueueCreate(16, sizeof(command_t));
-    if (!events || !commands) return;
+    if (!events) return;
     start_wifi();
     uint8_t mac[6];
     ESP_ERROR_CHECK(esp_wifi_get_mac(WIFI_IF_STA, mac));
@@ -230,30 +298,21 @@ void app_main(void)
     broker = esp_mqtt_client_init(&cfg);
     if (!broker) return;
     ESP_ERROR_CHECK(esp_mqtt_client_register_event(broker, MQTT_EVENT_ANY, mqtt_event, NULL));
+    for (int i = 0; i < count; ++i) {
+        circuits[i].commands = xQueueCreate(1, sizeof(command_t));
+        atomic_init(&circuits[i].ready, false);
+        if (!circuits[i].commands ||
+            xTaskCreate(relay_task, "relay", 6144, &circuits[i], 4, NULL) != pdPASS) {
+            ESP_LOGE(TAG, "Not enough memory for relay %d", i + 1);
+        }
+    }
+    ESP_LOGI(TAG, "Free heap after relay tasks: %u bytes", (unsigned)esp_get_free_heap_size());
     ESP_ERROR_CHECK(esp_mqtt_client_start(broker));
-    int next = 0;
+    unsigned published = 0;
     for (;;) {
-        EventBits_t bits = xEventGroupWaitBits(events, MQTT_READY, pdFALSE, pdTRUE, portMAX_DELAY);
-        if (bits & REFRESH) {
-            xEventGroupClearBits(events, REFRESH);
-            report(board_topic, true, -1);
-            for (int i = 0; i < count; ++i) circuits[i].last_poll = 0;
-        }
-        command_t cmd;
-        if (xQueueReceive(commands, &cmd, pdMS_TO_TICKS(50))) {
-            if ((xEventGroupGetBits(events) & MQTT_READY) &&
-                esp_timer_get_time() - cmd.received < 10000000)
-                sync_relay(cmd.index, cmd.on);
-            continue;
-        }
-        for (int i = 0; i < count; ++i) {
-            int index = next;
-            next = (next + 1) % count;
-            if (!circuits[index].last_poll ||
-                esp_timer_get_time() - circuits[index].last_poll >= 5000000) {
-                sync_relay(index, -1);
-                break;
-            }
-        }
+        xEventGroupWaitBits(events, MQTT_READY, pdFALSE, pdTRUE, portMAX_DELAY);
+        unsigned epoch = atomic_load(&mqtt_epoch);
+        if (published != epoch && report(board_topic, true, -1)) published = epoch;
+        vTaskDelay(pdMS_TO_TICKS(100));
     }
 }

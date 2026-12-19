@@ -1,4 +1,4 @@
-"""Exercise the blink project's Tuya 3.5 flow with a local socket pair."""
+"""Exercise persistent Tuya 3.5 sessions with a local socket pair."""
 import hmac
 import json
 import os
@@ -47,39 +47,120 @@ def reply(sock, key, seq, cmd, payload, corrupt=False):
     sock.sendall(header[5:] + iv + encrypted + SUFFIX)
 
 
-def run(desired, actual, expected, corrupt=False):
-    board, sock = socket.socketpair()
+ON = VERSION + b'{"dps":{"1":true}}'
+OFF = b'{"data":{"dps":{"1":false}}}'
+
+
+def start(sock):
+    local = request(sock, KEY, 1, 3)
+    assert len(local) == 16
+    remote = os.urandom(16)
+    reply(sock, KEY, 1, 4, remote + hmac.digest(KEY, local, "sha256"))
+    assert request(sock, KEY, 2, 5) == hmac.digest(KEY, remote, "sha256")
+    mixed = bytes(a ^ b for a, b in zip(local, remote))
+    session = AESGCM(KEY).encrypt(local[:12], mixed, None)[:16]
+    assert request(sock, session, 3, 16) == b"{}"
+    reply(sock, session, 3, 16, OFF)
+    expect("query 0")
+    return session
+
+
+def step(command="service"):
+    proc.stdin.write((command + "\n").encode())
+    proc.stdin.flush()
+
+
+def expect(value):
+    import select
+    assert select.select([proc.stdout], [], [], 6)[0], "timeout waiting for " + value
+    got = proc.stdout.readline().decode().strip()
+    assert got == value, (value, got)
+
+
+def control(seq, on):
+    step(str(int(on)))
+    payload = request(sock, key, seq, 13)
+    assert payload[:15] == VERSION
+    msg = json.loads(payload[15:])
+    assert msg["protocol"] == 5 and msg["data"]["dps"]["1"] is on
+    assert abs(time.time() - msg["t"]) < 5
+    expect("busy")
+
+
+first, sock = socket.socketpair()
+second, reconnect = socket.socketpair()
+sock.settimeout(6)
+reconnect.settimeout(6)
+fds = (first.fileno(), second.fileno())
+with sock, reconnect, subprocess.Popen([sys.argv[1], *map(str, fds)], pass_fds=fds,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as proc:
+    first.close()
+    second.close()
+    key = start(sock)
+
+    # A physical change and a partial update without DPS 1.
+    reply(sock, key, 40, 8, ON)
+    reply(sock, key, 41, 8, b'{"dps":{"9":0}}')
+    step()
+    expect("push 1")
+    expect("ready")
+
+    # Heartbeat with an interleaved manual change.
+    sock.settimeout(13)
+    started = time.monotonic()
+    step("idle")
+    assert request(sock, key, 4, 9) == b""
+    assert 9 < time.monotonic() - started < 12
     sock.settimeout(6)
-    with sock, subprocess.Popen([sys.argv[1], str(board.fileno()), str(desired)],
-                                pass_fds=(board.fileno(),), stdout=subprocess.PIPE) as proc:
-        board.close()
-        local = request(sock, KEY, 1, 3)
-        assert len(local) == 16
-        remote = os.urandom(16)
-        reply(sock, KEY, 1, 4, remote + hmac.digest(KEY, local, "sha256"))
-        assert request(sock, KEY, 2, 5) == hmac.digest(KEY, remote, "sha256")
-        mixed = bytes(a ^ b for a, b in zip(local, remote))
-        session = AESGCM(KEY).encrypt(local[:12], mixed, None)[:16]
-        seq = 3
-        if desired >= 0:
-            control = request(sock, session, seq, 13)
-            assert control[:15] == VERSION
-            message = json.loads(control[15:])
-            assert message["protocol"] == 5 and message["data"]["dps"]["1"] is bool(desired)
-            assert abs(time.time() - message["t"]) < 5
-            reply(sock, session, 33, 8, VERSION + b'{"dps":{"1":true}}')
-            reply(sock, session, seq, 13, b"")
-            seq += 1
-        assert request(sock, session, seq, 16) == b"{}"
-        reply(sock, session, seq, 16, actual, corrupt)
-        out, _ = proc.communicate(timeout=6)
-        assert proc.returncode == 0 and int(out) == expected, out
+    reply(sock, key, 42, 8, OFF)
+    reply(sock, key, 4, 9, b"")
+    expect("push 0")
+    expect("ready")
 
+    # Confirm before the ACK, then change manually. Never resend the write.
+    control(5, True)
+    reply(sock, key, 43, 8, ON)
+    reply(sock, key, 5, 13, b"")
+    reply(sock, key, 44, 8, OFF)
+    step()
+    expect("push 1")
+    expect("push 0")
+    expect("ready")
 
-run(-1, b'{"dps":{"1":false}}', 0)
-run(1, VERSION + b'{"dps":{"1":true}}', 1)
-run(0, b'{"data":{"dps":{"1":false}}}', 0)
-run(1, b'{"dps":{"1":false}}', 0)  # Actual state wins over ACK.
-run(-1, b'{"dps":{"9":0}}', -1)
-run(-1, b'{"dps":{"1":true}}', -1, corrupt=True)
-print("PASS: 6 simulated Tuya 3.5 exchanges")
+    # ACK without matching push: one readback, not a blocking sleep.
+    control(6, True)
+    reply(sock, key, 6, 13, b"")
+    reply(sock, key, 45, 8, OFF)
+    step()
+    expect("push 0")
+    expect("busy")
+    time.sleep(1.55)
+    step()
+    assert request(sock, key, 7, 16) == b"{}"
+    reply(sock, key, 7, 16, OFF)
+    expect("query 0")
+    expect("ready")
+
+    # Fragmented push after ACK, including a duplicate.
+    control(8, True)
+    reply(sock, key, 8, 13, b"")
+    step()
+    expect("busy")
+    reply(sock, key, 46, 8, ON)
+    reply(sock, key, 46, 8, ON)
+    step()
+    expect("push 1")
+    expect("push 1")
+    expect("ready")
+
+    # Disconnect during a pending command. Fresh session starts with a query.
+    control(9, False)
+    sock.close()
+    step()
+    expect("closed")
+    key = start(reconnect)
+    reply(reconnect, key, 47, 8, ON, corrupt=True)
+    step()
+    expect("closed")
+    assert proc.wait(timeout=3) == 0
+print("PASS: persistent socket, push, heartbeat, ACK ordering, verification, reconnect, invalid tag")

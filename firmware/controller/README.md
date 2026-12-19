@@ -28,10 +28,27 @@ binary and main/settings.h private.
    that the app follows. A failed read reports offline and preserves last state.
 
 Configuration is fetched at boot and kept in RAM. The server supplies the
-clock. The HTTP response limit is 16 KiB. Polling is sequential, approximately
-every five seconds per relay, so unreachable devices can delay other reads.
-MQTT reconnects resubscribe and refresh actual states. Commands are never
-replayed from retained messages.
+clock. The HTTP response limit is 16 KiB. Each configured relay gets a
+FreeRTOS task, a one-entry desired-state queue and a persistent TCP socket.
+Check free heap and socket capacity before scaling up. The default 10 sockets
+are shared with MQTT and other network services.
+
+## Check physical switch updates
+
+1. After boot, expect `QUERY 0x10 ON` or `QUERY 0x10 OFF` and a connection
+   message. A broker reconnect also triggers a snapshot. Watch for
+   `heartbeat 0x09 OK` approximately every ten seconds.
+2. With no browser commands in flight, operate the wall switch. Look for
+   `Relay 1 PUSH 0x08 ON` and `Relay 1 PUSH 0x08 OFF`. These lines identify
+   unsolicited reports. An initial query or a website toggle alone does not
+   prove that the relay supports manual push notifications.
+3. Repeat after ten minutes idle. Test a relay restart and a broker restart.
+   Expect a new snapshot without repeating a previous command. Compare
+   serial timestamps with the retained MQTT state and the visible browser.
+4. If manual changes never reach the log, record the firmware version and
+   heartbeat behavior. To enable fallback queries for this test board, add
+   `#define RELAY_FALLBACK_MS 5000` to main/settings.h and reflash.
+   The default is zero so periodic queries cannot mask missing pushes.
 
 ## Tuya implementation
 
@@ -41,9 +58,11 @@ from the [blink project's header](../../mk601-blink/main/lynk/LynkTuya.h).
 The MIT license is in main/LICENSE.LynkTuyaLocal. No Arduino runtime is required.
 
 The port follows handshake commands 3, 4 and 5, then starts session frames at
-sequence 3. As in the blink test, a DPS 1 write waits for command 13's ACK
-and queries command 16 on the same connection after 1.5 seconds. An intervening
-push cannot confirm the write. Only the readback becomes MQTT state.
+sequence 3. Like LynkTuyaLocal's StatusPush example it handles command 8 while
+idle and while waiting for replies. A matching push confirms a DPS 1 write.
+Without one, a single status query runs after 1.5 seconds. An ACK alone never
+sets state. Reconnects use jittered backoff and discard queued commands.
+MQTT reports state changes and availability, plus snapshots after reconnect.
 
 The port uses random challenges and per-frame IVs, checks GCM authentication
 and the challenge proof, and parses Boolean DPS values with cJSON. Host tests

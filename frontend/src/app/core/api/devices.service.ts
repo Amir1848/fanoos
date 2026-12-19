@@ -4,6 +4,9 @@ import { Observable } from 'rxjs';
 import { DataviewService } from './dataview.service';
 import { DeviceListItem, DeviceSave, LightState, ControllerState, ControllerWiring, ControllerWiringUpdate } from './models';
 
+// Temporary for the MK601 push trial. Replace with SSE in phase 2.
+export const DEVICE_STATE_POLL_MS = 200;
+
 /** A single home's device layout — one page comfortably covers all of them. */
 const ALL_DEVICES_PAGE_SIZE = 500;
 
