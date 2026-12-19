@@ -1,3 +1,4 @@
+import { DeviceEvents } from '../../core/api/device-events.service';
 import {
   AfterViewInit,
   Component,
@@ -10,15 +11,16 @@ import {
   input,
   signal,
   viewChild,
+  untracked,
 } from '@angular/core';
 import { Router } from '@angular/router';
-import { Subscription, forkJoin, interval, startWith, exhaustMap, catchError, EMPTY, filter } from 'rxjs';
+import { Subscription, forkJoin } from 'rxjs';
 import Konva from 'konva';
 import { EnvironmentsService } from '../../core/api/environments.service';
-import { DevicesService, DEVICE_STATE_POLL_MS } from '../../core/api/devices.service';
+import { DevicesService } from '../../core/api/devices.service';
 import { DeviceLinksService } from '../../core/api/device-links.service';
 import { apiErrorMessage } from '../../core/api/api-error';
-import { DeviceLinkListItem, DeviceListItem, EnvironmentListItem, LightState, ControllerState, ControllerWiring } from '../../core/api/models';
+import { DeviceLinkListItem, DeviceListItem, EnvironmentListItem, ControllerWiring } from '../../core/api/models';
 import { DEVICE_TYPES, DeviceType, DeviceTypeOption, deviceTypeLabel } from '../../core/device-types';
 import { ConfirmService } from '../../shared/confirm/confirm.service';
 import { ToastService } from '../../shared/toast/toast.service';
@@ -50,12 +52,14 @@ interface SelectedDeviceLink {
 @Component({
   selector: 'app-environment-editor',
   standalone: true,
+  providers: [DeviceEvents],
   imports: [IconComponent],
   templateUrl: './environment-editor.component.html',
   styleUrl: './environment-editor.component.scss',
 })
 export class EnvironmentEditorComponent implements OnInit, AfterViewInit, OnDestroy {
   private readonly environmentsService = inject(EnvironmentsService);
+  readonly live = inject(DeviceEvents);
   private readonly devicesService = inject(DevicesService);
   private readonly deviceLinksService = inject(DeviceLinksService);
   private readonly confirm = inject(ConfirmService);
@@ -81,14 +85,8 @@ export class EnvironmentEditorComponent implements OnInit, AfterViewInit, OnDest
   readonly linkMode = signal(false);
   readonly linkSourceId = signal<number | null>(null);
 
-  readonly lightState = signal<LightState | null>(null);
-  readonly lightStateLoading = signal(false);
-  readonly lightCommandPending = signal(false);
-  private lightStatePoll: Subscription | null = null;
-
-  readonly controllerState = signal<ControllerState | null>(null);
-  readonly controllerStateLoading = signal(false);
-  private controllerStatePoll: Subscription | null = null;
+  readonly selectedState = computed(() => this.live.states().get(this.selectedDeviceId() ?? 0));
+  readonly lightCommandPending = computed(() => this.live.pending().has(this.selectedDeviceId() ?? 0));
 
   readonly wiringLoading = signal(false);
   readonly wiringSaving = signal(false);
@@ -126,17 +124,8 @@ export class EnvironmentEditorComponent implements OnInit, AfterViewInit, OnDest
 
   constructor() {
     effect(() => {
-      const device = this.selectedDevice();
-      this.stopLightStatePoll();
-      this.stopControllerStatePoll();
-      if (device?.deviceType === DeviceType.Light) {
-        this.startLightStatePoll(device.id);
-      } else if (device?.deviceType === DeviceType.Controller) {
-        this.startControllerStatePoll(device.id);
-      } else {
-        this.lightState.set(null);
-        this.controllerState.set(null);
-      }
+      const id = this.environmentId();
+      untracked(() => this.live.connect(id));
     });
     effect(() => this.loadWiring(this.wiringDeviceId()));
   }
@@ -193,82 +182,12 @@ export class EnvironmentEditorComponent implements OnInit, AfterViewInit, OnDest
 
   ngOnDestroy(): void {
     this.stage?.destroy();
-    this.stopLightStatePoll();
-    this.stopControllerStatePoll();
     this.wiringRequest?.unsubscribe();
-  }
-
-  private startLightStatePoll(deviceId: number): void {
-    this.lightStateLoading.set(true);
-    this.lightStatePoll = interval(DEVICE_STATE_POLL_MS)
-      .pipe(
-        startWith(0),
-        filter(() => document.visibilityState === 'visible'),
-        exhaustMap(() => this.devicesService.getLightState(deviceId).pipe(
-          catchError(() => {
-            this.lightStateLoading.set(false);
-            return EMPTY;
-          }),
-        )),
-      )
-      .subscribe({
-        next: (state) => {
-          this.lightStateLoading.set(false);
-          this.lightState.set(state);
-        },
-      });
-  }
-
-  private stopLightStatePoll(): void {
-    this.lightStatePoll?.unsubscribe();
-    this.lightStatePoll = null;
-    this.lightStateLoading.set(false);
-  }
-
-  private startControllerStatePoll(deviceId: number): void {
-    this.controllerStateLoading.set(true);
-    this.controllerStatePoll = interval(DEVICE_STATE_POLL_MS)
-      .pipe(
-        startWith(0),
-        filter(() => document.visibilityState === 'visible'),
-        exhaustMap(() => this.devicesService.getControllerState(deviceId).pipe(
-          catchError(() => {
-            this.controllerStateLoading.set(false);
-            return EMPTY;
-          }),
-        )),
-      )
-      .subscribe({
-        next: (state) => {
-          this.controllerStateLoading.set(false);
-          this.controllerState.set(state);
-        },
-      });
-  }
-
-  private stopControllerStatePoll(): void {
-    this.controllerStatePoll?.unsubscribe();
-    this.controllerStatePoll = null;
-    this.controllerStateLoading.set(false);
   }
 
   setLightState(on: boolean): void {
     const device = this.selectedDevice();
-    if (!device || this.lightCommandPending()) {
-      return;
-    }
-
-    this.lightCommandPending.set(true);
-    this.devicesService.sendLightCommand(device.id, on).subscribe({
-      next: () => {
-        this.lightCommandPending.set(false);
-        this.lightState.update((s) => ({ on, online: s?.online ?? true, ts: s?.ts ?? 0, known: true }));
-      },
-      error: (err) => {
-        this.lightCommandPending.set(false);
-        this.toast.error(apiErrorMessage(err, 'خطا در ارسال دستور به رله MK601'));
-      },
-    });
+    if (device) this.live.command(device.id, on);
   }
 
   private render(): void {

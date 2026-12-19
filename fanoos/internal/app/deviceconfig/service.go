@@ -108,7 +108,11 @@ func validate(w *WiringDTO, u WiringUpdate) error {
 }
 
 func UpdateWiring(ctx context.Context, id int64, u WiringUpdate) (*WiringDTO, error) {
-	return updateWiringDB(dbutils.GetDB().WithContext(ctx), id, u)
+	w, err := updateWiringDB(dbutils.GetDB().WithContext(ctx), id, u)
+	if err == nil {
+		device.NotifyStateChange(w.EnvironmentID)
+	}
+	return w, err
 }
 
 func updateWiringDB(db *gorm.DB, id int64, u WiringUpdate) (*WiringDTO, error) {

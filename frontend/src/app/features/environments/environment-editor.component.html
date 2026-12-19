@@ -70,15 +70,18 @@
         <input class="control" [value]="deviceTypeLabel(device)" disabled />
       </div>
 
+      @if (live.disconnected()) {
+        <small role="status">در حال اتصال مجدد به سرور…</small>
+      }
       @if (device.deviceType === DeviceType.Light) {
         <div class="form-field">
           <label>وضعیت رله MK601</label>
-          @if (lightStateLoading() && !lightState()) {
+          @if (live.loading() && !selectedState()) {
             <div class="text-secondary light-status-row">
               <span class="spinner spinner-dark"></span>
               در حال دریافت وضعیت…
             </div>
-          } @else if (lightState(); as state) {
+          } @else if (selectedState(); as state) {
             <div class="light-status-row">
               <span
                 class="status-dot"
@@ -93,6 +96,9 @@
                 }
               </span>
             </div>
+          }
+          @if (lightCommandPending()) {
+            <small role="status">در انتظار تأیید رله…</small>
           }
           <div class="light-actions">
             <button
@@ -118,12 +124,12 @@
       @if (device.deviceType === DeviceType.Controller) {
         <div class="form-field">
           <label>وضعیت کنترلر</label>
-          @if (controllerStateLoading() && !controllerState()) {
+          @if (live.loading() && !selectedState()) {
             <div class="text-secondary light-status-row">
               <span class="spinner spinner-dark"></span>
               در حال دریافت وضعیت…
             </div>
-          } @else if (controllerState(); as state) {
+          } @else if (selectedState(); as state) {
             <div class="light-status-row">
               <span
                 class="status-dot"

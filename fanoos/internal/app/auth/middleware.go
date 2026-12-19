@@ -131,3 +131,14 @@ func userHasResource(userID int64, resourceKey string) (bool, error) {
 
 	return count > 0, nil
 }
+
+// StillAuthorized rechecks the original credentials on a long-lived request
+// without writing a second HTTP response after the stream has started.
+func StillAuthorized(c *gin.Context, resource string) bool {
+	user, err := resolveUser(c)
+	if err != nil || user.UserID != c.GetInt64("userId") {
+		return false
+	}
+	ok, err := userHasResource(user.UserID, resource)
+	return err == nil && ok
+}

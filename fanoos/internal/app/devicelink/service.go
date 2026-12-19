@@ -52,13 +52,18 @@ func CreateDeviceLink(ctx context.Context, dto *DeviceLinkSaveDTO) (int64, error
 		return 0, err
 	}
 
+	device.NotifyStateChange(0)
 	return linkID, nil
 }
 
 func DeleteDeviceLinks(ctx context.Context, ids []int64) error {
-	return dbutils.Transaction(func(tx *gorm.DB) error {
+	err := dbutils.Transaction(func(tx *gorm.DB) error {
 		return tx.Exec(`DELETE FROM device_links WHERE id IN (?)`, ids).Error
 	})
+	if err == nil {
+		device.NotifyStateChange(0)
+	}
+	return err
 }
 
 func isLightControllerPair(a, b int) bool {

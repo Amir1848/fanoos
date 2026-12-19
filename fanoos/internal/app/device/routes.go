@@ -19,6 +19,8 @@ func RegisterRoutes(router *gin.RouterGroup) {
 	g.POST("/command/light", sendLightCommand)
 	g.GET("/:id/state/light", getLightState)
 	g.GET("/:id/state/controller", getControllerState)
+	g.GET("/events", deviceEvents)
+	g.GET("/states", deviceSnapshot)
 }
 
 func createDevice(ctx *gin.Context) {
@@ -36,6 +38,7 @@ func createDevice(ctx *gin.Context) {
 		return
 	}
 
+	NotifyStateChange(d.EnvironmentID)
 	ctx.JSON(http.StatusOK, gin.H{"id": d.ID, "guid": d.GUID})
 }
 
@@ -52,6 +55,7 @@ func updateDevice(ctx *gin.Context) {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	NotifyStateChange(0)
 }
 
 func sendLightCommand(ctx *gin.Context) {
@@ -123,4 +127,5 @@ func deleteDevices(ctx *gin.Context) {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	NotifyStateChange(0)
 }

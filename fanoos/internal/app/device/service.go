@@ -25,36 +25,34 @@ func init() {
 // didn't mention it (e.g. a last-will "offline" message only carries
 // Online), so the previously stored value for that field is kept.
 func handleDeviceStateUpdate(deviceGUID uuid.UUID, update mqttutils.StateUpdate) {
-	db := dbutils.GetDB()
-
-	var existing struct {
-		IsOn   bool
-		Online bool
-	}
-	err := db.Table("device_states").Select("is_on, online").Where("device_guid = ?", deviceGUID).Take(&existing).Error
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		log.Printf("device: reading previous state for %s failed: %v", deviceGUID, err)
-		return
-	}
-
-	on := existing.IsOn
-	if update.On != nil {
-		on = *update.On
-	}
-	online := existing.Online
-	if update.Online != nil {
-		online = *update.Online
-	}
-
-	err = db.Exec(`
-		INSERT INTO device_states (device_guid, is_on, online, ts, updated_at)
-		VALUES (?, ?, ?, ?, now())
-		ON CONFLICT (device_guid) DO UPDATE SET
-			is_on = EXCLUDED.is_on, online = EXCLUDED.online, ts = EXCLUDED.ts, updated_at = EXCLUDED.updated_at
-	`, deviceGUID, on, online, update.Ts).Error
+	id, err := persistState(dbutils.GetDB(), deviceGUID, update)
 	if err != nil {
 		log.Printf("device: storing state for %s failed: %v", deviceGUID, err)
+		return
 	}
+	if id > 0 {
+		NotifyStateChange(id)
+	}
+}
+
+// Preserve omitted fields atomically. Resolve the environment from the
+// database, never from a publisher-supplied topic.
+func persistState(db *gorm.DB, guid uuid.UUID, update mqttutils.StateUpdate) (int64, error) {
+	var id int64
+	err := db.Raw(`
+ WITH saved AS (
+   INSERT INTO device_states (device_guid,is_on,online,ts,updated_at)
+   SELECT guid,coalesce(?::boolean,false),coalesce(?::boolean,false),?,now()
+   FROM devices WHERE guid=?
+   ON CONFLICT (device_guid) DO UPDATE SET
+     is_on=coalesce(?::boolean,device_states.is_on),
+     online=coalesce(?::boolean,device_states.online),
+     ts=excluded.ts, updated_at=excluded.updated_at
+   RETURNING device_guid
+ )
+ SELECT d.environment_id FROM saved JOIN devices d ON d.guid=saved.device_guid`,
+		update.On, update.Online, update.Ts, guid, update.On, update.Online).Scan(&id).Error
+	return id, err
 }
 
 // NormalizeChipID turns any reasonable MAC spelling ("aa:bb:cc:dd:ee:ff",

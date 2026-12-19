@@ -30,6 +30,9 @@
     </div>
   }
 
+  @if (live.disconnected()) {
+    <div class="pending-note" role="status">در حال اتصال مجدد به سرور…</div>
+  }
   @if (loading() && circuits().length === 0) {
     <div class="empty">در حال بارگذاری…</div>
   } @else if (circuits().length === 0) {
@@ -48,7 +51,9 @@
           <div class="circuit-info">
             <div class="circuit-name">{{ circuit.name }}</div>
             <div class="circuit-status">
-              @if (!circuit.known) {
+              @if (live.pending().has(circuit.id)) {
+                در انتظار تأیید رله…
+              } @else if (!circuit.known) {
                 <span class="dot unknown"></span> ناشناخته
               } @else if (circuit.online) {
                 <span class="dot online"></span> {{ circuit.on ? 'روشن' : 'خاموش' }}
@@ -64,7 +69,7 @@
 
     @if (offlineCount() > 0) {
       <div class="pending-note">
-        ⏳ {{ offlineCount() }} دستگاه در دسترس نیست — فرمان بعد از اتصال اعمال می‌شود
+        ⏳ {{ offlineCount() }} دستگاه در دسترس نیست
       </div>
     }
   }
