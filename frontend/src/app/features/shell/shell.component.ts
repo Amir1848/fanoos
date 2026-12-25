@@ -33,6 +33,7 @@ export class ShellComponent {
     { label: 'نقش‌های کاربران', icon: 'link', link: '/users/access', resource: 'user-roles.view' },
     { label: 'نقش‌ها', icon: 'shield', link: '/roles', resource: 'roles.view' },
     { label: 'محیط‌ها', icon: 'home', link: '/environments' },
+    { label: 'کلیدهای تویا', icon: 'link', link: '/tuya', resource: 'environments.manage' },
   ];
 
   toggleSidebar(): void {

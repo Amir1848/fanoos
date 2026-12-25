@@ -1,0 +1,48 @@
+<header class="page-header">
+  <h1 class="page-title">کلیدهای تویا
+    <span class="page-subtitle">دریافت اطلاعات دستگاه‌ها از Smart Life</span>
+  </h1>
+  @if (devices) {
+    <button class="btn btn-ghost" (click)="reset()">پاک کردن نتایج</button>
+  }
+</header>
+@if (devices) {
+  <p>کلیدها محرمانه‌اند. برای کپی، متن کلید را پس از نمایش انتخاب کنید.</p>
+  <div class="grid">
+    @for (d of devices; track $index) {
+      <article class="card">
+        <div class="row">
+          <strong>{{ d.name }}</strong>
+          <span [class.online]="d.online">{{ d.online ? 'آنلاین' : 'آفلاین' }}</span>
+        </div>
+        <p>{{ d.home }} · {{ d.product_name || d.category }}</p>
+        <div class="row">شناسه دستگاه <code dir="ltr">{{ d.id }}</code></div>
+        <div class="row">شناسه محصول <code dir="ltr">{{ d.product_id || '—' }}</code></div>
+        <div class="row key">کلید محلی
+          @if (d.local_key) {
+            <code dir="ltr">{{ visible === d ? d.local_key : '••••••••' }}</code>
+            <button class="btn btn-ghost" (click)="visible = visible === d ? undefined : d">
+              {{ visible === d ? 'پنهان کردن' : 'نمایش' }}
+            </button>
+          } @else { <span>ارائه نشده</span> }
+        </div>
+      </article>
+    } @empty { <p>در این حساب دستگاهی پیدا نشد.</p> }
+  </div>
+} @else if (qr) {
+  <section class="card scan">
+    <strong>در انتظار تأیید شما</strong>
+    <p>در Smart Life روی + و سپس Scan بزنید. کد را اسکن کنید و ورود Home Assistant را تأیید کنید.</p>
+    <img [src]="qr" alt="کد ورود به تویا">
+    <div><button class="btn btn-ghost" (click)="reset()">لغو</button></div>
+  </section>
+} @else {
+  <form class="card" (submit)="$event.preventDefault(); start(code.value.trim())">
+    <label for="code">کد کاربری Smart Life</label>
+    <p dir="ltr">Me → Settings → Account and Security → User Code</p>
+    <input id="code" class="control" #code dir="ltr" autocomplete="off" placeholder="User Code" required maxlength="64">
+    <button class="btn btn-primary" [disabled]="busy">{{ busy ? 'در حال اتصال…' : 'دریافت کد QR' }}</button>
+    @if (error) { <p role="alert">{{ error }}</p> }
+    <p>کد کاربری برای ورود به تویا ارسال می‌شود. فانوس کلیدها را ذخیره نمی‌کند.</p>
+  </form>
+}

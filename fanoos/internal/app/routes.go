@@ -10,6 +10,7 @@ import (
 	"github.com/amir1848/fanoos/internal/app/patoken"
 	"github.com/amir1848/fanoos/internal/app/role"
 	"github.com/amir1848/fanoos/internal/app/roleresource"
+	"github.com/amir1848/fanoos/internal/app/tuya"
 	"github.com/amir1848/fanoos/internal/app/userrole"
 	"github.com/amir1848/fanoos/internal/app/users"
 	"github.com/gin-gonic/gin"
@@ -32,6 +33,7 @@ func RegisterRoutes(r *gin.RouterGroup) {
 	userrole.RegisterRoutes(protected)
 	environment.RegisterRoutes(protected)
 	device.RegisterRoutes(protected)
+	tuya.RegisterRoutes(protected.Group("/tuya", auth.RequireResource(environment.ResourceManage)))
 	devicelink.RegisterRoutes(protected)
 	deviceconfig.RegisterProtectedRoutes(protected)
 	assistanttools.RegisterRoutes(protected)

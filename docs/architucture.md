@@ -47,6 +47,8 @@ The mobile experience is a PWA built into the same Angular app — no separate c
 
 ## 4. Backend Server (`/fanoos`)
 
+The Angular dashboard at `/tuya` uses protected POST routes `/api/tuya/login` and `/api/tuya/devices` (permission `environments.manage`). The browser renders the Smart Life QR locally and polls for approval. Go uses the approved session to read homes and device keys from Tuya Cloud. Tokens stay on the server after approval and are discarded after the request. The browser keeps device results only while the page is open. This optional lookup requires internet access and does not change MQTT control or register devices.
+
 - Written in Go.
 - Responsibilities:
   - User management (accounts, roles/permissions). `/api/users/create|update|delete` are guarded by `users.{create,update,delete}` resource keys (constants in `internal/app/users/resources.go`; `users.update` seeded in migration `000020`); the `all-users` dataview requires `users.view`. Leaving the password empty on update keeps the current one.
@@ -152,3 +154,4 @@ Design decisions:
 - `device_links` foreign keys still reference `devices.id` (internal), not `devices.guid` — fine for now since that table is backend-internal and never exposed over MQTT.
 - Assistant voice input: push-to-talk STT is implemented (§9 phase 3) with the multilingual `small` model; open items are whether `small`'s Persian accuracy is enough in practice (next tiers: `medium`, or `large-v3-turbo` if the host allows), and whether a wake-word/hands-free mode is worth adding (requires foreground listening or a native wrapper).
 - Assistant safety policy: what confirmation (if any) to require before executing commands that affect irreversible or safety-relevant device types once they exist (locks, heating).
+- [Android pairing and local key retrieval for Tuya relays](later-decisions.md) — deferred pending a hardware and network trial.

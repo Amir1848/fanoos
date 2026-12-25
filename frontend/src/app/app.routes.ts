@@ -31,6 +31,7 @@ export const routes: Routes = [
     loadComponent: () => import('./features/shell/shell.component').then((m) => m.ShellComponent),
     children: [
       { path: '', pathMatch: 'full', redirectTo: 'dashboard' },
+      { path: 'tuya', loadComponent: () => import('./features/tuya/tuya.component').then(m => m.TuyaComponent) },
       {
         path: 'dashboard',
         loadComponent: () =>
